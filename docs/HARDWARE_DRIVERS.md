@@ -5,6 +5,7 @@
 In `inav-abstractx`, all peripheral device drivers are implemented as self-contained C++20 header-only components inside [`src/drivers/`](file:///home/tcmichals/ssdData/projects/home/inav/src/drivers/). Drivers decouple physical register logic from I/O buses by consuming and producing 64-byte Transaction Layer Packets ([`asp_tlp64.hpp`](file:///home/tcmichals/ssdData/projects/home/AbstractX/include/asp_tlp64.hpp)).
 
 ### `[SPEC-DRV-01]` One driver per chip, on AbstractX's TLP bus
+* **Requirement**: **inav uses inav's own IMU driver** (`src/drivers/imu/`), and its own driver for every other chip. The chip drivers in AbstractX `applib/` are examples and are never used here. AbstractX provides what is below: SPI, I2C, UART, GPIO, DMA, timers, the TLP bus and the coroutines.
 * **Requirement**: Each chip has exactly one driver class, used on every board and in SITL (owner, 2026-11-08: "get rid of duplication", "not #ifdef hell").
   * It runs on AbstractX's runtime: `abstractx::coro::Task`, `coro::CoroutineIoEngine` for requests, `hal::get_timer_driver().sleep_ms_async()` for delays. Not INAV's `coroutine_task.hpp`, `TlpChannel` or a blocking bus.
   * Register access uses AbstractX's bridge TLPs (`Tlp64::make_spi_transfer`, `make_i2c_read_reg` / `make_i2c_write_reg`). These are what every target `IoEngine` (Linux, Pico 2 W, E906) and the SITL plugin answer. A `MEM_RD` / `MEM_WR` at a `pcie_bar_map.hpp` address reaches no chip on any implemented target.
@@ -14,7 +15,15 @@ In `inav-abstractx`, all peripheral device drivers are implemented as self-conta
   * No exceptions, no RTTI, no heap.
 * **Why**: INAV had two variants of every chip driver (TLP and direct bus) and its own coroutine runtime, and the Pico build used only the direct-bus variant. A board that runs a different driver from SITL is not tested by SITL.
 * **Verified by**: `host-tests`, `sanitizer-gate`
-* **Implemented** (2026-11-08): ICM-42688-P (`Icm42688p` in `src/drivers/imu/icm42688p.hpp`, test `test/test_icm42688p.cpp`). **Not implemented yet**: the callers still use the old variants, which are deleted once they move; the other chips.
+* **Implemented** (2026-11-08): ICM-42688-P (`Icm42688p` in `src/drivers/imu/icm42688p.hpp`, test `test/test_icm42688p.cpp`). **Callers moved** (2026-12-22): SITL (`sitl_main.cpp`, against the chip model in `hardware_simulator.hpp`), both Pico programs (`pico2_main.cpp`, `pico2_imu_test.cpp`, on AbstractX's Pico target through `pico2_abstractx.hpp`) and the tests; `Icm42688PDriver`, `Icm42688pTlpDriver` and their aliases are deleted, `icm42688p.hpp` holds one class. Where the chip is comes from `SensorConfig` through `src/target/common/imu_board.hpp`. **Not implemented yet**: the other chips, which keep their two variants, `TlpChannel`, the bus classes in `bus_concepts.hpp` and INAV's `coroutine_task.hpp`.
+
+### `[SPEC-DRV-02]` The u-blox GPS driver
+* **Requirement**: `UbloxGps` (`src/drivers/gps/ublox_gps.hpp`) is a port of INAV's `io/gps_ublox.c` on AbstractX's UART (`hal::IUart`) and timer. Order and times are INAV's: 500 ms, baud switch command at every rate up to 230400, version poll (3 x 500 ms), setup, then samples; 1 s of silence starts it again. Every wait has a limit.
+* **Requirement**: setup is platform model air 2 g (7), NMEA off, 8 Hz. u-blox 8: NAV-PVT with the old messages; protocol above 23.1 (9, 10): VALSET; u-blox 6 and 7: POSLLH, STATUS, SOL, VELNED (6: 5 Hz).
+* **Requirement**: only fix type 2 or 3 with the ok flag is a fix. Navigation uses a 3D fix with at least 6 satellites and a horizontal accuracy better than 10 m (`gps_min_sats`, `inav_max_eph_epv`); height also needs the vertical accuracy. A sender that gives no accuracy is refused.
+* **Requirement**: `gps_tlp.hpp` is the only place that writes or reads the GPS telemetry packet (tag 2).
+* **Not ported**: SBAS and constellation setup and satellite details; the receiver keeps its own constellations.
+* **Verified by**: `host-tests` (`test/test_ublox_gps.cpp`). Not run with a real receiver.
 
 ---
 
@@ -23,7 +32,7 @@ In `inav-abstractx`, all peripheral device drivers are implemented as self-conta
 ### A. Inertial Measurement Units (IMU)
 | Driver Class | Supported Chips | Bus Protocol | Sample Rate | Features |
 | :--- | :--- | :--- | :--- | :--- |
-| **`Icm42688P`** ([`icm42688p.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/drivers/imu/icm42688p.hpp)) | InvenSense ICM-42688-P / ICM-42605 | SPI @ 24MHz | Up to 8 kHz | Ultra-low noise ($0.005^\circ/\text{s}/\sqrt{\text{Hz}}$), APEX hardware interrupt, 16-bit FIFO |
+| **`Icm42688p`** ([`icm42688p.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/drivers/imu/icm42688p.hpp)) | InvenSense ICM-42688-P / ICM-42605 | SPI @ 24MHz | Up to 8 kHz | Ultra-low noise ($0.005^\circ/\text{s}/\sqrt{\text{Hz}}$), APEX hardware interrupt, 16-bit FIFO |
 | **`Bmi088`** ([`bmi088.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/drivers/imu/bmi088.hpp)) | Bosch BMI088 (Separate Accel & Gyro) | SPI @ 10MHz | Up to 2 kHz | Automotive-grade vibration robustness, dual chip select |
 | **`Mpu6000`** ([`mpu6000.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/drivers/imu/mpu6000.hpp)) | InvenSense MPU-6000 / MPU-6500 | SPI @ 20MHz | Up to 8 kHz | Industry-standard legacy flight controller IMU |
 
@@ -41,8 +50,8 @@ In `inav-abstractx`, all peripheral device drivers are implemented as self-conta
 | **`Ist8310`** ([`ist8310.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/drivers/mag/ist8310.hpp)) | iSentek IST8310 | I2C | $\pm 16\ \text{Gauss}$ | High cross-axis rejection, integrated on many GPS pucks |
 
 ### D. Global Navigation Satellite Systems (GNSS / GPS)
-* **`GpsDriver`** ([`gps_driver.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/drivers/gps/gps_driver.hpp)):
-  * **U-Blox Binary Parser** (`ubx_parser.hpp`): UBX-NAV-PVT, UBX-NAV-POSLLH, UBX-NAV-VELNED, UBX-CFG-PRT (Auto-baud & rate configuration up to 10Hz/20Hz).
+* **`UbloxGps`** (`ublox_gps.hpp`, `ubx_parser.hpp`): the receiver driver, `[SPEC-DRV-02]`.
+* **`GpsDriver`** (`gps_driver.hpp`): holds the latest sample for the flight engine and MSP.
   * **NMEA 0183 ASCII Parser** (`nmea_parser.hpp`): Standard `$GNGGA`, `$GNRMC` sentence decoders.
 
 ---
@@ -73,34 +82,24 @@ All hardware drivers follow a strict non-blocking coroutine lifecycle using C++2
 
 ### A. Non-Blocking Initialization Pattern
 ```cpp
-template <bus::IsSpiBus SpiBusT>
-class Icm42688PDriver {
-public:
-    // Fully asynchronous non-blocking boot lifecycle
-    [[nodiscard]] Task<ImuInitResult> async_init() noexcept {
-        // Stage 1: Check WHO_AM_I
-        uint8_t who = bus_.read_reg(REG_WHO_AM_I);
-        if (who != WHO_AM_I_ICM42688P && who != WHO_AM_I_ICM42605) {
-            co_return ImuInitResult::WhoAmIMismatch;
-        }
+// src/drivers/imu/icm42688p.hpp ([SPEC-DRV-01]): requests are SPI bridge TLPs on AbstractX's bus
+[[nodiscard]] coro::Task<ImuInitResult> init_async() noexcept {
+    const Tlp64 who = co_await io_.async_transact(read_req(REG_WHO_AM_I));
+    if (!ok(who)) co_return ImuInitResult::BusError;
+    const uint8_t id = data(who, 1);
+    if (id != WHO_AM_I_ICM42688P && id != WHO_AM_I_ICM42605) co_return ImuInitResult::WhoAmIMismatch;
 
-        // Stage 2: Soft reset + non-blocking yield for 2ms
-        bus_.write_reg(REG_DEVICE_CONFIG, 0x01u);
-        co_await sleep_ms(2u); // Yields CPU to other initializing drivers
+    if (!ok(co_await io_.async_transact(write_req(REG_DEVICE_CONFIG, 0x01u)))) co_return ImuInitResult::BusError;
+    (void)co_await hal::get_timer_driver().sleep_ms_async(2u);   // oscillator lock after reset
 
-        // Stage 3: Low-noise power mode + non-blocking yield for 1ms
-        bus_.write_reg(REG_PWR_MGMT0, static_cast<uint8_t>(ACCEL_MODE_LN | GYRO_MODE_LN));
-        co_await sleep_ms(1u);
-
-        // Stage 4: Configure ODR, Full Scale, Anti-Aliasing Filters & DRDY
-        bus_.write_reg(REG_GYRO_CONFIG0, gyro_cfg);
-        bus_.write_reg(REG_ACCEL_CONFIG0, accel_cfg);
-        bus_.write_reg(REG_INT_SOURCE0, UI_DRDY_INT1_EN);
-
-        initialized_ = true;
-        co_return ImuInitResult::Ok;
+    for (const RegWrite& w : init_writes(cfg_)) {   // power mode, ODR, full scale, AAF, DRDY on INT1
+        if (!ok(co_await io_.async_transact(write_req(w.reg_addr, w.value)))) co_return ImuInitResult::BusError;
+        if (w.reg_addr == REG_PWR_MGMT0) (void)co_await hal::get_timer_driver().sleep_ms_async(1u);
     }
-};
+    initialized_ = true;
+    co_return ImuInitResult::Ok;
+}
+// The caller bounds it: co_await coro::with_timeout(imu.init_async(), hal::get_timer_driver(), timeout_us)
 ```
 
 ### B. Parallel Boot Initialization (`&&` / `when_all`)

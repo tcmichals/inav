@@ -9,6 +9,7 @@
  */
 
 #include "flight_engine_template.hpp"
+#include "abstractx/abstractx.hpp"
 #include "config_registry.hpp"
 #include "msp_server.hpp"
 #include "posix_tcp_transport.hpp"
@@ -148,16 +149,23 @@ int main() {
     LinuxSbcTarget sbc_target{};
     flight::FlightEngine<
         LinuxSbcTarget,
-        drivers::imu::Icm42688P,
+        drivers::imu::Icm42688p,
         drivers::baro::Dps310,
         drivers::gps::GpsDriver,
         4
     > sbc_engine{sbc_target, g_gps_driver};
 
-    auto engine_task = sbc_engine.run_loop(g_telemetry_ring, g_logging_ring);
-    
+    // The flight loop is a task on AbstractX's runtime: spawned once, then the runtime is stepped.
+    // The receiver thread fills g_telemetry_ring; this thread moves the packets into the loop's queue.
+    static decltype(sbc_engine)::TelemetryQueue telemetry_queue{};
+    if (!abstractx::spawn(sbc_engine.run_loop(telemetry_queue, g_logging_ring), "flight")) {
+        std::cerr << "Error: Failed to spawn the flight loop\n";
+        g_system_running.store(false, std::memory_order_relaxed);
+    }
+
     while (g_system_running.load(std::memory_order_relaxed)) {
-        engine_task.resume();
+        (void)flight::feed_telemetry(g_telemetry_ring, telemetry_queue);
+        (void)abstractx::step();
 
         // Feed MSP live state each flight loop cycle
         const auto& ahrs_angles = sbc_engine.ahrs_imu().angles();

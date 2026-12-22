@@ -13,9 +13,11 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <variant>
 
 #include "posix_tcp_transport.hpp"
-#include "coroutine_task.hpp"
+#include "abstractx/abstractx.hpp"
+#include "abstractx/host/posix_host.hpp"
 #include "asp_tlp64.hpp"
 #include "pcie_bar_map.hpp"
 #include "tlp_ring.hpp"
@@ -32,19 +34,26 @@
 #include "ekf3.hpp"
 #include "failsafe.hpp"
 #include "arming_checker.hpp"
-#include "imu_pcie_driver.hpp"
+#include "icm42688p.hpp"
+#include "imu_board.hpp"
 #include "esc_dshot_driver.hpp"
-#include "dps310.hpp"
 #include "gps_driver.hpp"
 #include "hardware_simulator.hpp"
+#include "sitl_flight_control.hpp"
 #include "linux_rt_hardener.hpp"
 
 using namespace abstractx;
 
 // Global System State & SPSC Rings
 static std::atomic<bool> g_system_running{true};
-static SpscTlpRing<64> g_telemetry_ring;
 static SpscTlpRing<64> g_logging_ring;
+
+// The bus to the simulated board: the driver's requests go out, completions and the IMU's
+// DMA_STREAM samples come back. The simulator answers it as a board's IoEngine does.
+static SpscTlpRing<> g_bus_tx;
+static SpscTlpRing<> g_bus_rx;
+static coro::CoroutineIoEngine g_io{g_bus_tx, g_bus_rx};
+static std::atomic<uint32_t> g_imu_samples{0};
 
 // SITL Peripherals & GPS Driver
 static sitl::HardwareSimulator g_hw_sim;
@@ -52,10 +61,8 @@ static drivers::gps::GpsDriver g_gps_driver;
 
 // Flight Control Engine Modules
 static flight::Ekf3Filter g_ekf3;
-static flight::PidController g_pid_controller;
-static flight::NavigationEngine g_nav_engine;
-static flight::Mixer<4> g_quad_mixer(flight::presets::QuadX);
-static flight::FailsafeEngine g_failsafe_engine;
+// RC, arming (ArmingChecker + arm switch transition), failsafe, flight modes, PID and mixer
+static sitl::FlightControl g_flight_control;
 
 // POSIX TCP MSP Server & Blackbox Logger
 static msp::MspServer<msp::PosixTcpTransport> g_msp_server{5760};
@@ -64,6 +71,7 @@ static msp::MspLiveState g_msp_live_state;
 
 static void signal_handler(int /*sig*/) {
     g_system_running.store(false, std::memory_order_relaxed);
+    posix_host::stop();   // an atomic store and a write(): safe in a signal handler
 }
 
 static void update_msp_live_state(bool is_armed, const std::array<uint16_t, 4>& motors, const std::array<uint16_t, 16>& rc) {
@@ -83,19 +91,18 @@ static void update_msp_live_state(bool is_armed, const std::array<uint16_t, 4>& 
 }
 
 // ---------------------------------------------------------------------------
-// Concurrent Sensor Coroutine Tasks
+// Tasks on AbstractX's runtime: spawned once, then the host steps the runtime
 // ---------------------------------------------------------------------------
 
-// Concurrent Coroutine Task 1: Barometer Sensor Processing
-static Task<void> baro_sensor_task(const Tlp64& tlp) {
-    drivers::BaroSample baro = co_await BaroSampleAwaiter<drivers::baro::Dps310, Tlp64>{tlp, true};
-    g_ekf3.correct_baro(baro.altitude_cm, baro.timestamp_ns);
-    co_return;
-}
+// The SITL aircraft has no barometer (docs/SITL_SIMULATOR.md): the simulator sends IMU samples
+// only, and no telemetry packet is read as barometer data.
 
-// Concurrent Coroutine Task 2: GPS Sensor Processing
-static Task<void> gps_sensor_task() {
-    drivers::gps::GpsSample gps_sample = co_await GpsSampleAwaiter<drivers::gps::GpsDriver>{g_gps_driver};
+// GPS correction from the driver's latest fix, when it has one
+static void correct_from_gps() noexcept {
+    const drivers::gps::GpsSample gps_sample = g_gps_driver.latest_sample();
+    if (!gps_sample.valid) {
+        return;
+    }
     float lat_deg = static_cast<float>(gps_sample.latitude_1e7) / 1e7f;
     float lon_deg = static_cast<float>(gps_sample.longitude_1e7) / 1e7f;
     float alt_cm  = static_cast<float>(gps_sample.altitude_cm);
@@ -104,129 +111,103 @@ static Task<void> gps_sensor_task() {
         static_cast<float>(gps_sample.vel_e_cms),
         static_cast<float>(gps_sample.vel_d_cms)
     };
-    g_ekf3.correct_gps(lat_deg, lon_deg, alt_cm * 0.01f, vel_ned_cms[0] * 0.01f, vel_ned_cms[1] * 0.01f, static_cast<float>(gps_sample.hdop_centi) * 0.01f, gps_sample.num_sats);
-    co_return;
-
+    g_ekf3.correct_gps(lat_deg, lon_deg, alt_cm * 0.01f, vel_ned_cms[0] * 0.01f, vel_ned_cms[1] * 0.01f, static_cast<float>(gps_sample.eph_cm) * 0.01f, gps_sample.num_sats);
 }
 
-// Main Flight Engine Coroutine: Orchestrates concurrent sensor tasks
-static Task<void> run_flight_loop() {
+// The simulated board, 1 kHz: answers the bus, steps the physics (one IMU sample per step once
+// the driver has armed the stream) and hands completions and samples to the waiting coroutines.
+static coro::Task<void> simulator_task() {
+    while (g_system_running.load(std::memory_order_relaxed)) {
+        g_hw_sim.service_bus(g_bus_tx, g_bus_rx);
+        g_hw_sim.step(1000, g_bus_rx);
+        (void)g_io.poll_completions();
+        (void)co_await hal::get_timer_driver().sleep_ms_async(1u);
+    }
+    co_return;
+}
+
+static void stop_system(const char* why) noexcept {
+    std::cerr << "SITL: " << why << "\n";
+    g_system_running.store(false, std::memory_order_relaxed);
+    posix_host::stop();
+}
+
+// Flight loop: brings the IMU up with INAV's driver, then runs once per IMU sample
+static coro::Task<void> run_flight_loop() {
     g_ekf3.reset();
-    g_nav_engine.set_home(37.7749f, -122.4194f, 1000.0f);
-    g_nav_engine.set_mode(flight::NavMode::ReturnToHome);
+    g_flight_control.set_home(37.7749f, -122.4194f, 1000.0f);
+
+    const auto& sc = ConfigRegistry::get().sensor;
+    const target::common::ImuBoard board = target::common::imu_board(sc);
+    drivers::imu::Icm42688p imu_driver{g_io, board.dev, target::common::imu_config(sc)};
+
+    // A completion that never arrives must not hang the boot: both steps are bounded.
+    constexpr uint32_t kImuInitTimeoutUs = 1'000'000u;
+    const auto init = co_await coro::with_timeout(imu_driver.init_async(), hal::get_timer_driver(), kImuInitTimeoutUs);
+    const auto* init_result = std::get_if<0>(&init);
+    if (init_result == nullptr || *init_result != drivers::imu::ImuInitResult::Ok) {
+        stop_system(init_result == nullptr ? "IMU init timed out" : "IMU init failed");
+        co_return;
+    }
+    const auto armed = co_await coro::with_timeout(imu_driver.arm_drdy_stream(board.drdy), hal::get_timer_driver(),
+                                                   kImuInitTimeoutUs);
+    const auto* armed_ok = std::get_if<0>(&armed);
+    if (armed_ok == nullptr || !*armed_ok) {
+        stop_system("IMU DRDY stream not armed");
+        co_return;
+    }
 
     uint64_t step_count = 0;
     while (g_system_running.load(std::memory_order_relaxed)) {
-        step_count++;
+        {
+            // Wait for the next IMU sample (one DMA_STREAM TLP per DRDY edge)
+            Tlp64 tlp = co_await g_io.async_await_stream(Channel::Telemetry);
+            if (tlp.wire.type != ASP_TLP_TYPE_DMA_STREAM) {
+                stop_system("IMU stream refused");   // a second waiter on the channel
+                co_return;
+            }
+            step_count++;
+            g_imu_samples.fetch_add(1u, std::memory_order_relaxed);
 
-        // 1. Step Hardware Simulator
-        g_hw_sim.step(1000, g_telemetry_ring);
-
-        // 2. Event-driven coroutine execution awaiting TLP telemetry stream
-        while (!g_telemetry_ring.empty()) {
-            Tlp64 tlp = co_await ImuSampleAwaiter<SpscTlpRing<64>>{g_telemetry_ring};
-
-            drivers::ImuSample imu = drivers::ImuPcieDriver::parse_tlp(tlp);
+            drivers::imu::ImuSample imu = drivers::imu::Icm42688p::parse_sample(tlp);
             g_ekf3.predict_imu(imu);
 
-            // 3. Dispatch & resume concurrent sensor coroutines asynchronously
             if (step_count % 5 == 0) {
-                auto b_task = baro_sensor_task(tlp);
-                b_task.resume();
-
-                auto g_task = gps_sensor_task();
-                g_task.resume();
+                correct_from_gps();
             }
 
-            // 4. Poll MSP Server for live RC stick inputs
-            const auto rc = g_msp_server.rc_channels();
-            const bool is_armed = (rc[4] > 1700);
+            // 3. RC from the MSP server with its receive age: stale RC is lost RC
+            const uint64_t now_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+            const auto rc_in = g_msp_server.rc_input(now_ns);
 
             const auto& ekf_state = g_ekf3.state();
-            std::array<uint16_t, 4> motors{1000, 1000, 1000, 1000};
+            sitl::ControlInput in{};
+            in.rc = rc_in.channels;
+            in.rc_fresh = rc_in.fresh(sitl::FlightControl::kRcMaxAgeNs);
+            in.now_ns = now_ns;
+            in.dt_s = 0.001f;
+            in.attitude = ekf_state.attitude;
+            in.gyro_dps = flight::Axis3f{imu.gyro_deg_s[0], imu.gyro_deg_s[1], imu.gyro_deg_s[2]};
+            in.pos_ned_m = {ekf_state.pos_ned_cm[0] / 100.0f, ekf_state.pos_ned_cm[1] / 100.0f,
+                            ekf_state.pos_ned_cm[2] / 100.0f};
+            in.vel_ned_m_s = {g_ekf3.pos_estimator().state().vel_n_m_s, g_ekf3.pos_estimator().state().vel_e_m_s,
+                              g_ekf3.pos_estimator().state().vel_d_m_s};
+            in.gps_healthy = g_ekf3.pos_estimator().state().gps_healthy;
+            in.height_ok = g_ekf3.pos_estimator().state().height_healthy;
+            in.imu_ok = ekf_state.is_healthy;
 
-            if (is_armed) {
-                // Throttle: 1000..2000 µs mapped to 0.0..1.0f
-                float throttle = 0.0f;
-                const float raw_th = static_cast<float>(rc[2]);
-                if (raw_th > 1050.0f) {
-                    throttle = std::clamp((raw_th - 1000.0f) / 1000.0f, 0.0f, 1.0f);
-                }
-
-                flight::Axis3f target_rates{0.0f, 0.0f, 0.0f};
-                const uint16_t mode_ch = rc[5];
-
-                if (mode_ch > 1700) {
-                    // Flight Mode: Autonomous Return-to-Home (RTH) / Waypoint Navigation
-                    flight::NavState nav_state{};
-                    nav_state.pos_x_m = ekf_state.pos_ned_cm[0] / 100.0f;
-                    nav_state.pos_y_m = ekf_state.pos_ned_cm[1] / 100.0f;
-                    nav_state.pos_z_m = ekf_state.pos_ned_cm[2] / 100.0f;
-                    nav_state.mode = flight::NavMode::ReturnToHome;
-                    nav_state.home_set = true;
-
-                    flight::NavCommand nav_cmd = g_nav_engine.update(nav_state, 0.001f);
-                    target_rates = flight::Axis3f{
-                        nav_cmd.target_roll_deg * 2.0f,
-                        nav_cmd.target_pitch_deg * 2.0f,
-                        nav_cmd.target_yaw_rate_deg_s
-                    };
-                    if (throttle == 0.0f) {
-                        throttle = 0.5f; // Auto-hover throttle in RTH
-                    }
-                } else if (mode_ch >= 1300) {
-                    // Flight Mode: Angle Mode (Self-Leveling / Stabilized)
-                    // Stick mapping: 1000..2000 µs (center 1500) -> ±45° target roll/pitch, ±200°/s yaw
-                    const float target_roll_deg  = (static_cast<float>(rc[0]) - 1500.0f) * (45.0f / 500.0f);
-                    const float target_pitch_deg = (static_cast<float>(rc[1]) - 1500.0f) * (45.0f / 500.0f);
-                    const float target_yaw_dps   = (static_cast<float>(rc[3]) - 1500.0f) * (200.0f / 500.0f);
-
-                    flight::Axis3f target_angles{target_roll_deg, target_pitch_deg, 0.0f};
-                    flight::Axis3f current_angles{
-                        ekf_state.attitude.roll_deg,
-                        ekf_state.attitude.pitch_deg,
-                        ekf_state.attitude.yaw_deg
-                    };
-                    target_rates = g_pid_controller.calculate_angle_mode_rates(
-                        target_angles, current_angles, target_yaw_dps
-                    );
-                } else {
-                    // Flight Mode: Acro / Rate Mode
-                    target_rates = flight::Axis3f{
-                        (static_cast<float>(rc[0]) - 1500.0f) * (400.0f / 500.0f),
-                        (static_cast<float>(rc[1]) - 1500.0f) * (400.0f / 500.0f),
-                        (static_cast<float>(rc[3]) - 1500.0f) * (300.0f / 500.0f)
-                    };
-                }
-
-                // 5. Rate PID Controller
-                flight::Axis3f gyro_rates{
-                    imu.gyro_deg_s[0],
-                    imu.gyro_deg_s[1],
-                    imu.gyro_deg_s[2]
-                };
-                flight::PidState pid_out = g_pid_controller.update(target_rates, gyro_rates, throttle, 0.001f);
-
-                // 6. QuadX Motor Mixing & Actuator Outputs
-                motors = g_quad_mixer.mix(throttle, pid_out);
-                for (size_t i = 0; i < 4; ++i) {
-                    g_hw_sim.set_motor(i, motors[i]);
-                }
-            } else {
-                // Disarmed: Safety cutoff and PID integral reset
-                g_pid_controller.reset();
-                for (size_t i = 0; i < 4; ++i) {
-                    g_hw_sim.set_motor(i, 1000);
-                }
+            // 4. Arming, failsafe, flight mode, rate PID and QuadX mixing. Disarmed: 1000 on all motors.
+            const sitl::ControlOutput out = g_flight_control.step(in);
+            for (size_t i = 0; i < 4; ++i) {
+                g_hw_sim.set_motor(i, out.motors[i]);
             }
 
-            update_msp_live_state(is_armed, motors, rc);
+            update_msp_live_state(out.armed, out.motors, in.rc);
             g_msp_server.update_live_state(g_msp_live_state);
 
             (void)g_logging_ring.push(tlp);
         }
-
-        co_await YieldTick{};
     }
 
     co_return;
@@ -254,23 +235,29 @@ int main() {
     // 3. Start Blackbox Disk Logger Thread (Core 0)
     g_blackbox_logger.start(g_logging_ring, "blackbox");
 
-    // 4. Initialize Hardware Simulator & Enable IMU
-    g_hw_sim.handle_mem_write(bar::ImuBase + reg::imu::Control, 0x01);
+    // 4. The simulated board carries the IMU where the run-time configuration says
+    const target::common::ImuBoard board = target::common::imu_board(ConfigRegistry::get().sensor);
+    g_hw_sim.use_chip_model(board.dev.bus_id, board.dev.cs);
 
     std::cout << "SITL Flight Engine Running (Linux Desktop) — TCP 5760 — Press Ctrl+C to Stop.\n";
 
-    // 5. Run Flight Loop Coroutine
-    Task<void> flight_task = run_flight_loop();
-    while (g_system_running.load(std::memory_order_relaxed) && !flight_task.done()) {
-        flight_task.resume();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // 5. Spawn the tasks once; AbstractX's POSIX host steps the runtime and waits between events
+    if (!abstractx::spawn(simulator_task(), "sim") || !abstractx::spawn(run_flight_loop(), "flight")) {
+        std::cerr << "Error: Failed to spawn the SITL tasks\n";
+        return 1;
     }
+    if (g_system_running.load(std::memory_order_relaxed)) {
+        posix_host::run();
+    }
+    g_system_running.store(false, std::memory_order_relaxed);
 
     // 6. Clean Shutdown
     g_msp_server.stop();
     g_blackbox_logger.stop();
 
-    std::cout << "SITL Flight Engine Stopped Cleanly. Logged TLPs: "
-              << g_blackbox_logger.total_tlps_written() << "\n";
+    std::cout << "SITL Flight Engine Stopped Cleanly. IMU samples: "
+              << g_imu_samples.load(std::memory_order_relaxed)
+              << ", stream drops: " << g_io.stream_drops(static_cast<uint8_t>(Channel::Telemetry)).no_consumer
+              << ", logged TLPs: " << g_blackbox_logger.total_tlps_written() << "\n";
     return 0;
 }

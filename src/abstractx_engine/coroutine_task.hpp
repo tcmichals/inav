@@ -7,7 +7,8 @@
  * Standards: MISRA C++:2023, DO-178C Avionics, NASA Power of 10
  *
  * Features:
- * 1. Zero-Allocation Static Memory Pool for coroutine frame management.
+ * 1. Zero-Allocation Static Memory Pool for coroutine frame management: frames are freed and
+ *    reused, and a full pool is reported (Task::valid() false), never handed out twice.
  * 2. Value-returning and void Task<T> abstractions with compile-time lifecycle safety.
  * 3. Microsecond-accurate non-blocking TimerAwaiter (sleep_us / sleep_ms).
  * 4. Parallel Combinator '&&' (when_all): Synchronous multi-sensor join.
@@ -24,50 +25,158 @@
 #include <optional>
 #include <tuple>
 #include <chrono>
+#include <concepts>
 
 namespace abstractx {
 
 // =============================================================================
-// 1. Zero-Allocation Coroutine Static Memory Pool with FreeList Recycling
+// 1. Zero-Allocation Coroutine Static Memory Pool (first fit over 64-byte units)
 // =============================================================================
+// A frame takes a run of whole 64-byte units and gives them back when it is destroyed. When no run
+// is long enough allocate() returns nullptr; it never hands out memory that a live frame holds.
+// One execution context only (no lock): every task of a pool is created, resumed and destroyed on
+// the same thread or core, as before.
 template <size_t PoolSize = 65536>
 class CoroutineStaticPool {
 public:
-    static void* allocate(size_t size) noexcept {
-        const size_t aligned_size = (size + 63u) & ~static_cast<size_t>(63u);
-        if (offset_ + aligned_size <= PoolSize) {
-            void* ptr = &pool_[offset_];
-            offset_ += aligned_size;
-            return ptr;
+    static constexpr size_t kUnit = 64u;
+    static constexpr size_t kUnits = PoolSize / kUnit;
+    static_assert(PoolSize % kUnit == 0u && kUnits > 0u && kUnits <= 65535u);
+
+    [[nodiscard]] static void* allocate(size_t size) noexcept {
+        const size_t need = (size + (kUnit - 1u)) / kUnit;
+        if (need == 0u || need > kUnits) {
+            ++failed_;
+            return nullptr;
         }
-        offset_ = 0;
-        void* ptr = &pool_[offset_];
-        offset_ += aligned_size;
-        return ptr;
+        size_t run_start = 0u;
+        size_t run_len = 0u;
+        size_t i = 0u;
+        for (size_t guard = 0u; guard < kUnits && i < kUnits; ++guard) {
+            if (run_[i] != 0u) {           // head of a live frame: skip it
+                i += run_[i];
+                run_len = 0u;
+                run_start = i;
+                continue;
+            }
+            ++run_len;
+            ++i;
+            if (run_len == need) {
+                run_[run_start] = static_cast<uint16_t>(need);
+                used_units_ += need;
+                if (used_units_ > high_water_units_) high_water_units_ = used_units_;
+                return &pool_[run_start * kUnit];
+            }
+        }
+        ++failed_;
+        return nullptr;
     }
 
-    static void deallocate(void* /*ptr*/) noexcept {}
-
-    static void reset() noexcept {
-        offset_ = 0;
+    // A pointer that allocate() did not return, or that was already freed, changes nothing.
+    static void deallocate(void* ptr) noexcept {
+        if (ptr == nullptr) return;
+        const auto* p = static_cast<const uint8_t*>(ptr);
+        if (p < &pool_[0] || p >= &pool_[0] + PoolSize) return;
+        const auto offset = static_cast<size_t>(p - &pool_[0]);
+        if (offset % kUnit != 0u) return;
+        const size_t idx = offset / kUnit;
+        used_units_ -= run_[idx];
+        run_[idx] = 0u;
     }
+
+    // Empties the pool. Refused (returns false) while a frame is live.
+    static bool reset() noexcept {
+        if (used_units_ != 0u) return false;
+        high_water_units_ = 0u;
+        failed_ = 0u;
+        return true;
+    }
+
+    [[nodiscard]] static size_t used_bytes() noexcept { return used_units_ * kUnit; }
+    [[nodiscard]] static size_t high_water_bytes() noexcept { return high_water_units_ * kUnit; }
+    [[nodiscard]] static uint32_t failed_allocations() noexcept { return failed_; }
 
 private:
     alignas(64) static inline uint8_t pool_[PoolSize];
-    static inline size_t offset_{0};
+    static inline uint16_t run_[kUnits]{};   // units held by the frame that starts here, else 0
+    static inline size_t used_units_{0};
+    static inline size_t high_water_units_{0};
+    static inline uint32_t failed_{0};
 };
 
 // =============================================================================
 // 2. C++20 Zero-Allocation Coroutine Task<T>
 // =============================================================================
+// A top-level task is pumped with resume(). A task waits in one of three ways, and resume() resumes
+// a coroutine only when its wait is over:
+//   - on a child task (co_await child): the child runs first; the parent continues when the child
+//     has returned, and gets the child's value
+//   - on a condition (timer, sample awaiters, when_all, when_any): polled at each resume()
+//   - a plain suspension (std::suspend_always, YieldTick): until the next resume()
+namespace engine_detail {
+
+struct PromiseBase {
+    std::coroutine_handle<> self_{};
+    PromiseBase* child_{nullptr};
+    bool (*poll_)(void*) noexcept {nullptr};
+    void* poll_ctx_{nullptr};
+    bool started_{false};
+
+    void wait_until(bool (*poll)(void*) noexcept, void* ctx) noexcept {
+        poll_ = poll;
+        poll_ctx_ = ctx;
+    }
+};
+
+inline constexpr uint32_t kMaxAwaitDepth = 16u;      // co_await child nesting
+inline constexpr uint32_t kMaxStepsPerResume = 256u; // coroutine resumes in one Task::resume()
+
+// Runs the chain under root until it waits again. Both loops are bounded; when a bound is reached
+// the chain is left as it is and the next resume() goes on.
+inline void drive(PromiseBase& root) noexcept {
+    bool resumed_in_this_call = false;
+    for (uint32_t step = 0u; step < kMaxStepsPerResume; ++step) {
+        PromiseBase* parent = nullptr;
+        PromiseBase* leaf = &root;
+        for (uint32_t depth = 0u; depth < kMaxAwaitDepth && leaf->child_ != nullptr; ++depth) {
+            parent = leaf;
+            leaf = leaf->child_;
+        }
+        if (leaf->child_ != nullptr) return;         // deeper than kMaxAwaitDepth: do not resume
+        if (leaf->self_.done()) {
+            if (parent == nullptr) return;           // the top-level task has returned
+            parent->child_ = nullptr;                // child returned: its parent takes the value
+            parent->self_.resume();
+            resumed_in_this_call = true;
+            continue;
+        }
+        if (leaf->poll_ != nullptr) {
+            if (!leaf->poll_(leaf->poll_ctx_)) return;   // still waiting
+            leaf->poll_ = nullptr;
+        } else if (leaf->started_ && resumed_in_this_call) {
+            return;                                  // plain suspension made in this call
+        }
+        leaf->started_ = true;
+        leaf->self_.resume();
+        resumed_in_this_call = true;
+    }
+}
+
+template <typename P>
+concept EnginePromise = std::derived_from<P, PromiseBase>;
+
+} // namespace engine_detail
+
 template <typename T = void>
 class Task {
 public:
-    struct promise_type {
+    struct promise_type : engine_detail::PromiseBase {
         std::optional<T> result_{std::nullopt};
 
         Task get_return_object() noexcept {
-            return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            self_ = h;
+            return Task{h};
         }
         static Task get_return_object_on_allocation_failure() noexcept {
             return Task{nullptr};
@@ -106,34 +215,37 @@ public:
         return *this;
     }
 
+    // False when the frame pool had no room (or the task was moved from): such a task is done(),
+    // never runs, and gives T{}.
+    [[nodiscard]] bool valid() const noexcept { return static_cast<bool>(handle_); }
+
     [[nodiscard]] bool done() const noexcept {
         return !handle_ || handle_.done();
     }
 
     bool resume() noexcept {
         if (handle_ && !handle_.done()) {
-            handle_.resume();
+            engine_detail::drive(handle_.promise());
             return !handle_.done();
         }
         return false;
     }
 
     [[nodiscard]] T value() const noexcept {
-        return handle_.promise().result_.value_or(T{});
+        return handle_ ? handle_.promise().result_.value_or(T{}) : T{};
     }
 
     [[nodiscard]] bool await_ready() const noexcept {
         return !handle_ || handle_.done();
     }
 
-    void await_suspend(std::coroutine_handle<>) noexcept {
-        if (handle_ && !handle_.done()) {
-            handle_.resume();
-        }
+    template <engine_detail::EnginePromise P>
+    void await_suspend(std::coroutine_handle<P> parent) noexcept {
+        parent.promise().child_ = &handle_.promise();
     }
 
     [[nodiscard]] T await_resume() const noexcept {
-        return handle_.promise().result_.value_or(T{});
+        return value();
     }
 
 private:
@@ -143,9 +255,11 @@ private:
 template <>
 class Task<void> {
 public:
-    struct promise_type {
+    struct promise_type : engine_detail::PromiseBase {
         Task get_return_object() noexcept {
-            return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            self_ = h;
+            return Task{h};
         }
         static Task get_return_object_on_allocation_failure() noexcept {
             return Task{nullptr};
@@ -184,13 +298,17 @@ public:
         return *this;
     }
 
+    // False when the frame pool had no room (or the task was moved from): such a task is done()
+    // and never runs.
+    [[nodiscard]] bool valid() const noexcept { return static_cast<bool>(handle_); }
+
     [[nodiscard]] bool done() const noexcept {
         return !handle_ || handle_.done();
     }
 
     bool resume() noexcept {
         if (handle_ && !handle_.done()) {
-            handle_.resume();
+            engine_detail::drive(handle_.promise());
             return !handle_.done();
         }
         return false;
@@ -200,10 +318,9 @@ public:
         return !handle_ || handle_.done();
     }
 
-    void await_suspend(std::coroutine_handle<>) noexcept {
-        if (handle_ && !handle_.done()) {
-            handle_.resume();
-        }
+    template <engine_detail::EnginePromise P>
+    void await_suspend(std::coroutine_handle<P> parent) noexcept {
+        parent.promise().child_ = &handle_.promise();
     }
 
     void await_resume() const noexcept {}
@@ -226,6 +343,8 @@ struct YieldTick {
 };
 
 // C++20 Custom Awaiter: Microsecond-Accurate Non-Blocking Coroutine Timer
+// The coroutine is resumed when the deadline has passed (or the timer was cancelled), however
+// often its task is pumped before that.
 struct TimerAwaiter {
     uint64_t deadline_us_{0};
     bool cancelled_{false};
@@ -237,7 +356,11 @@ struct TimerAwaiter {
         return cancelled_ || (now_us() >= deadline_us_);
     }
 
-    constexpr void await_suspend(std::coroutine_handle<>) const noexcept {}
+    template <engine_detail::EnginePromise P>
+    void await_suspend(std::coroutine_handle<P> h) noexcept {
+        h.promise().wait_until(
+            [](void* self) noexcept { return static_cast<const TimerAwaiter*>(self)->await_ready(); }, this);
+    }
 
     bool await_resume() const noexcept {
         return !cancelled_;
@@ -263,7 +386,7 @@ private:
 [[nodiscard]] inline TimerAwaiter sleep_us(uint32_t us) noexcept { return TimerAwaiter(us); }
 [[nodiscard]] inline TimerAwaiter sleep_ms(uint32_t ms) noexcept { return TimerAwaiter(ms * 1000); }
 
-// C++20 Custom Awaiter: IMU Burst Telemetry Awaiter
+// C++20 Custom Awaiter: IMU Burst Telemetry Awaiter (waits until the ring gives a sample)
 template <typename RingType>
 struct ImuSampleAwaiter {
     RingType& ring;
@@ -280,7 +403,11 @@ struct ImuSampleAwaiter {
         return false;
     }
 
-    constexpr void await_suspend(std::coroutine_handle<>) const noexcept {}
+    template <engine_detail::EnginePromise P>
+    void await_suspend(std::coroutine_handle<P> h) noexcept {
+        h.promise().wait_until(
+            [](void* self) noexcept { return static_cast<ImuSampleAwaiter*>(self)->await_ready(); }, this);
+    }
 
     typename RingType::value_type await_resume() noexcept {
         return result;
@@ -300,7 +427,11 @@ struct BaroSampleAwaiter {
         return ready;
     }
 
-    constexpr void await_suspend(std::coroutine_handle<>) const noexcept {}
+    template <engine_detail::EnginePromise P>
+    void await_suspend(std::coroutine_handle<P> h) noexcept {
+        h.promise().wait_until(
+            [](void* self) noexcept { return static_cast<const BaroSampleAwaiter*>(self)->ready; }, this);
+    }
 
     auto await_resume() noexcept {
         return BaroDriverType::parse_tlp(tlp);
@@ -319,7 +450,11 @@ struct GpsSampleAwaiter {
         return driver.latest_sample().valid;
     }
 
-    constexpr void await_suspend(std::coroutine_handle<>) const noexcept {}
+    template <engine_detail::EnginePromise P>
+    void await_suspend(std::coroutine_handle<P> h) noexcept {
+        h.promise().wait_until(
+            [](void* self) noexcept { return static_cast<const GpsSampleAwaiter*>(self)->done(); }, this);
+    }
 
     auto await_resume() noexcept {
         return driver.latest_sample();
@@ -336,6 +471,8 @@ struct GpsSampleAwaiter {
 // =============================================================================
 
 // C++20 Zero-Allocation Multi-Task Parallel Combinator: WhenAll (&& Join)
+// co_await when_all(...) returns when every member is done; each pump of the awaiting task steps
+// the members that are not done.
 template <typename... Tasks>
 struct WhenAllAwaiter {
     std::tuple<Tasks...> tasks;
@@ -359,7 +496,11 @@ struct WhenAllAwaiter {
         }, tasks);
     }
 
-    constexpr void await_suspend(std::coroutine_handle<>) const noexcept {}
+    template <engine_detail::EnginePromise P>
+    void await_suspend(std::coroutine_handle<P> h) noexcept {
+        h.promise().wait_until(
+            [](void* self) noexcept { return static_cast<WhenAllAwaiter*>(self)->await_ready(); }, this);
+    }
     constexpr void await_resume() const noexcept {}
 };
 
@@ -369,6 +510,8 @@ template <typename... Tasks>
 }
 
 // C++20 Zero-Allocation Multi-Task Parallel Combinator: WhenAny (|| Race)
+// await_ready() only looks at the members. co_await when_any(...) returns when one member is done;
+// each pump of the awaiting task steps the members that are not done.
 template <typename... Tasks>
 struct WhenAnyAwaiter {
     std::tuple<Tasks...> tasks;
@@ -410,7 +553,26 @@ struct WhenAnyAwaiter {
         return any_done;
     }
 
-    constexpr void await_suspend(std::coroutine_handle<>) const noexcept {}
+    bool step_and_check() noexcept {
+        if (await_ready()) return true;
+        std::apply([](auto&... t) {
+            auto step_one = [](auto& task) {
+                if constexpr (requires { task.resume(); }) {
+                    if (!task.done()) {
+                        task.resume();
+                    }
+                }
+            };
+            (step_one(t), ...);
+        }, tasks);
+        return await_ready();
+    }
+
+    template <engine_detail::EnginePromise P>
+    void await_suspend(std::coroutine_handle<P> h) noexcept {
+        h.promise().wait_until(
+            [](void* self) noexcept { return static_cast<WhenAnyAwaiter*>(self)->step_and_check(); }, this);
+    }
     [[nodiscard]] constexpr size_t await_resume() const noexcept { return winner_index; }
 };
 

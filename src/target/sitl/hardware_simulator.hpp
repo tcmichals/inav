@@ -16,6 +16,8 @@
 #include <cmath>
 #include <array>
 #include <algorithm>
+#include <cstring>
+#include <span>
 
 namespace abstractx::sitl {
 
@@ -30,7 +32,8 @@ public:
     }
 
     // Step 6-DOF physics and hardware simulation by `dt_us` microseconds
-    void step(uint64_t dt_us, SpscTlpRing<64>& telemetry_ring) noexcept {
+    template <typename TelemetryRing>
+    void step(uint64_t dt_us, TelemetryRing& telemetry_ring) noexcept {
         const float dt_s = static_cast<float>(dt_us) * 1e-6f;
         current_timestamp_ns_ += (dt_us * 1000ULL);
         step_count_++;
@@ -101,40 +104,110 @@ public:
         float acc_y_g =  sin_r * cos_p;
         float acc_z_g =  cos_r * cos_p;
 
-        // 4. Pack TLP stream for ICM-42688-P IMU (2048 LSB/g, 16.4 LSB/(deg/s))
-        if (imu_enabled_ && (step_count_ % 1 == 0)) {
+        // 4. The chip's 14-byte burst from TEMP_DATA1 (2048 LSB/g, 16.4 LSB/(deg/s)): temperature
+        // [0..1] (0 = 25 degC), accel [2..7], gyro [8..13], each big-endian. It is kept in the
+        // chip's register file, where a burst read finds it.
+        const int16_t raw[6] = {
+            static_cast<int16_t>(acc_x_g * 2048.0f), static_cast<int16_t>(acc_y_g * 2048.0f),
+            static_cast<int16_t>(acc_z_g * 2048.0f), static_cast<int16_t>(gyro_rate_deg_s_[0] * 16.4f),
+            static_cast<int16_t>(gyro_rate_deg_s_[1] * 16.4f), static_cast<int16_t>(gyro_rate_deg_s_[2] * 16.4f)};
+        auto& bank0 = chip_regs_[0];
+        bank0[kBurstReg] = 0u;
+        bank0[kBurstReg + 1u] = 0u;
+        for (size_t i = 0; i < 6u; ++i) {
+            bank0[kBurstReg + 2u + 2u * i] = static_cast<uint8_t>(static_cast<uint16_t>(raw[i]) >> 8);
+            bank0[kBurstReg + 3u + 2u * i] = static_cast<uint8_t>(static_cast<uint16_t>(raw[i]) & 0xFFu);
+        }
+
+        if (chip_model_) {
+            // One DMA_STREAM TLP per DRDY edge, as a board's auto channel sends it: the bytes the
+            // armed command reads, on the armed TLP channel with the armed tag.
+            if (stream_enabled_ && drdy_active()) {
+                std::array<uint8_t, 36> burst{};
+                const size_t n = std::min<size_t>(stream_cfg_.rx_len, burst.size());
+                const uint8_t reg = static_cast<uint8_t>(stream_cfg_.tx_cmd[0] & 0x7Fu);
+                const bool is_read = (stream_cfg_.tx_cmd[0] & 0x80u) != 0u;
+                for (size_t i = 0; i < n; ++i) {
+                    burst[i] = is_read ? read_reg(static_cast<uint8_t>(reg + i)) : 0u;
+                }
+                Tlp64 imu_tlp = Tlp64::make_stream_tx(static_cast<Channel>(stream_cfg_.tlp_channel),
+                                                      static_cast<uint16_t>(step_count_),
+                                                      std::span<const uint8_t>(burst.data(), n), stream_cfg_.tlp_tag);
+                imu_tlp.wire.timestamp_ns = current_timestamp_ns_;
+                (void)telemetry_ring.push(imu_tlp);
+            }
+        } else if (imu_enabled_) {
             Tlp64 imu_tlp{};
             imu_tlp.wire.type = static_cast<uint8_t>(TlpType::DmaStream);
             imu_tlp.wire.channel = static_cast<uint8_t>(Channel::Telemetry);
             imu_tlp.wire.target_address = bar::ImuBase + reg::imu::ContinuousAddr;
             imu_tlp.wire.timestamp_ns = current_timestamp_ns_;
             imu_tlp.wire.sequence = static_cast<uint16_t>(step_count_);
-
-            int16_t raw_ax = static_cast<int16_t>(acc_x_g * 2048.0f);
-            int16_t raw_ay = static_cast<int16_t>(acc_y_g * 2048.0f);
-            int16_t raw_az = static_cast<int16_t>(acc_z_g * 2048.0f);
-
-            int16_t raw_gx = static_cast<int16_t>(gyro_rate_deg_s_[0] * 16.4f);
-            int16_t raw_gy = static_cast<int16_t>(gyro_rate_deg_s_[1] * 16.4f);
-            int16_t raw_gz = static_cast<int16_t>(gyro_rate_deg_s_[2] * 16.4f);
-
-            // 14-byte ICM-42688-P payload
-            imu_tlp.wire.payload[0] = static_cast<uint8_t>(raw_ax >> 8);
-            imu_tlp.wire.payload[1] = static_cast<uint8_t>(raw_ax & 0xFF);
-            imu_tlp.wire.payload[2] = static_cast<uint8_t>(raw_ay >> 8);
-            imu_tlp.wire.payload[3] = static_cast<uint8_t>(raw_ay & 0xFF);
-            imu_tlp.wire.payload[4] = static_cast<uint8_t>(raw_az >> 8);
-            imu_tlp.wire.payload[5] = static_cast<uint8_t>(raw_az & 0xFF);
-
-            imu_tlp.wire.payload[6] = static_cast<uint8_t>(raw_gx >> 8);
-            imu_tlp.wire.payload[7] = static_cast<uint8_t>(raw_gx & 0xFF);
-            imu_tlp.wire.payload[8] = static_cast<uint8_t>(raw_gy >> 8);
-            imu_tlp.wire.payload[9] = static_cast<uint8_t>(raw_gy & 0xFF);
-            imu_tlp.wire.payload[10]= static_cast<uint8_t>(raw_gz >> 8);
-            imu_tlp.wire.payload[11]= static_cast<uint8_t>(raw_gz & 0xFF);
+            for (size_t i = 0; i < kBurstLen; ++i) {
+                imu_tlp.wire.payload[i] = bank0[kBurstReg + i];
+            }
+            imu_tlp.wire.length_dw = 4u;   // 14 bytes, in 32-bit words
             (void)telemetry_ring.push(imu_tlp);
         }
     }
+
+    // ---- The ICM-42688-P behind AbstractX's SPI bridge ----------------------------------------
+    // With the chip model on, the simulator answers what a board's IoEngine answers: SPI bridge
+    // transfers reach the chip's register file (4 banks, WHO_AM_I 0x47) and DMA_CFG arms the DRDY
+    // stream. Samples are sent only while the stream is enabled and the registers that the driver
+    // must write make the chip raise DRDY, so SITL flies on the same driver as a board.
+    void use_chip_model(uint8_t bus_id, uint8_t cs) noexcept {
+        chip_model_ = true;
+        chip_bus_ = bus_id;
+        chip_cs_ = cs;
+    }
+
+    // Answers every request waiting in `requests`; completions go to `completions`.
+    template <typename RequestRing, typename CompletionRing>
+    void service_bus(RequestRing& requests, CompletionRing& completions) noexcept {
+        Tlp64 req{};
+        for (size_t n = 0; n < kMaxRequestsPerService && requests.pop(req); ++n) {
+            if (req.wire.type == ASP_TLP_TYPE_DMA_CFG) {
+                asp_tlp_auto_dma_cfg_t c{};
+                std::memcpy(&c, req.wire.payload, sizeof(c));
+                uint8_t status = ASP_STATUS_OK;
+                if (c.cmd == ASP_DMA_CMD_SETUP) {
+                    stream_cfg_ = c;
+                    stream_set_up_ = true;
+                } else if ((c.cmd == ASP_DMA_CMD_ENABLE || c.cmd == ASP_DMA_CMD_DISABLE) && stream_set_up_ &&
+                           c.channel_id == stream_cfg_.channel_id) {
+                    stream_enabled_ = (c.cmd == ASP_DMA_CMD_ENABLE);
+                } else {
+                    status = ASP_STATUS_DMA_ERROR;
+                }
+                (void)completions.push(Tlp64::make_hw_fusion_cpl(req.wire.tag, status, c.cmd, c.channel_id));
+                continue;
+            }
+            if (req.wire.target_address != (ASP_ADDR_SPI_BASE | ASP_REG_XFER)) {
+                continue;   // nothing else is on this bus: no completion, the caller's timeout ends the wait
+            }
+            asp_tlp_spi_req_header_t h{};
+            std::memcpy(&h, req.wire.payload, sizeof(h));
+            const uint8_t* tx = req.wire.payload + sizeof(h);
+            const size_t n_bytes = std::min<size_t>(h.tx_len > h.rx_len ? h.tx_len : h.rx_len, 36u);
+            std::array<uint8_t, 36> rx{};
+            if (h.bus_id == chip_bus_ && h.cs_pin == chip_cs_ && h.tx_len >= 1u) {   // else: no chip, MISO reads 0
+                const uint8_t reg = static_cast<uint8_t>(tx[0] & 0x7Fu);
+                if ((tx[0] & 0x80u) != 0u) {
+                    for (size_t i = 1; i < n_bytes; ++i) {
+                        rx[i] = read_reg(static_cast<uint8_t>(reg + i - 1u));
+                    }
+                } else if (h.tx_len >= 2u) {
+                    write_reg(reg, tx[1]);
+                }
+            }
+            (void)completions.push(Tlp64::make_spi_cpl(req.wire.tag, ASP_STATUS_OK,
+                                                       std::span<const uint8_t>(rx.data(), n_bytes)));
+        }
+    }
+
+    [[nodiscard]] bool stream_enabled() const noexcept { return stream_enabled_; }
+    [[nodiscard]] uint32_t chip_register_writes() const noexcept { return chip_writes_; }
 
     void handle_mem_write(uint32_t addr, uint32_t value) noexcept {
         if (addr == (bar::ImuBase + reg::imu::Control)) {
@@ -150,6 +223,51 @@ public:
     float vario_m_s() const noexcept { return vel_z_m_s_; }
 
 private:
+    // ICM-42688-P register addresses used by the model (datasheet DS-000347, register map)
+    static constexpr uint8_t kRegDeviceConfig = 0x11u;
+    static constexpr uint8_t kBurstReg        = 0x1Du;   // TEMP_DATA1, 14 bytes to GYRO_DATA_Z0
+    static constexpr size_t  kBurstLen        = 14u;
+    static constexpr uint8_t kRegPwrMgmt0     = 0x4Eu;
+    static constexpr uint8_t kRegIntSource0   = 0x65u;
+    static constexpr uint8_t kRegWhoAmI       = 0x75u;
+    static constexpr uint8_t kRegBankSel      = 0x76u;
+    static constexpr uint8_t kWhoAmI          = 0x47u;
+    static constexpr size_t  kMaxRequestsPerService = 64u;
+
+    [[nodiscard]] uint8_t read_reg(uint8_t reg) const noexcept {
+        const uint8_t r = static_cast<uint8_t>(reg & 0x7Fu);
+        if (r == kRegBankSel) { return chip_bank_; }
+        if (chip_bank_ == 0u && r == kRegWhoAmI) { return kWhoAmI; }
+        return chip_regs_[chip_bank_][r];
+    }
+
+    void write_reg(uint8_t reg, uint8_t value) noexcept {
+        ++chip_writes_;
+        if (reg == kRegBankSel) {
+            chip_bank_ = static_cast<uint8_t>(value & 0x03u);
+        } else if (chip_bank_ == 0u && reg == kRegDeviceConfig && (value & 0x01u) != 0u) {
+            chip_regs_ = {};   // soft reset: every register back to 0, bank 0
+            chip_bank_ = 0u;
+        } else {
+            chip_regs_[chip_bank_][reg] = value;
+        }
+    }
+
+    // The chip raises DRDY on INT1 only with accel and gyro in low-noise mode and DRDY routed.
+    [[nodiscard]] bool drdy_active() const noexcept {
+        return (chip_regs_[0][kRegPwrMgmt0] & 0x0Fu) == 0x0Fu && (chip_regs_[0][kRegIntSource0] & 0x08u) != 0u;
+    }
+
+    bool chip_model_{false};
+    uint8_t chip_bus_{0};
+    uint8_t chip_cs_{0};
+    uint8_t chip_bank_{0};
+    std::array<std::array<uint8_t, 128>, 4> chip_regs_{};
+    uint32_t chip_writes_{0};
+    asp_tlp_auto_dma_cfg_t stream_cfg_{};
+    bool stream_set_up_{false};
+    bool stream_enabled_{false};
+
     uint64_t current_timestamp_ns_{0};
     uint64_t step_count_{0};
     bool imu_enabled_{true};

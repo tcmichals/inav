@@ -79,9 +79,14 @@ public:
         stage2_.reset(initial_value);
     }
 
+    // n equal PT1 stages each need their cutoff raised by 1 / sqrt(2^(1/n) - 1) for the cascade
+    // to be -3 dB at cutoff_hz: 1.553773974 for n = 2 (the value of Betaflight's
+    // CUTOFF_CORRECTION_PT2, common/filter.c at d593400a0).
+    static constexpr float kCutoffCorrection = 1.553773974f;
+
     void set_cutoff(float cutoff_hz, float dt) noexcept {
-        stage1_.set_cutoff(cutoff_hz, dt);
-        stage2_.set_cutoff(cutoff_hz, dt);
+        stage1_.set_cutoff(cutoff_hz * kCutoffCorrection, dt);
+        stage2_.set_cutoff(cutoff_hz * kCutoffCorrection, dt);
     }
 
     constexpr float update(float input) noexcept {
@@ -108,10 +113,13 @@ public:
         stage3_.reset(initial_value);
     }
 
+    // 1 / sqrt(2^(1/3) - 1) = 1.961459177 (Betaflight's CUTOFF_CORRECTION_PT3, see Pt2Filter).
+    static constexpr float kCutoffCorrection = 1.961459177f;
+
     void set_cutoff(float cutoff_hz, float dt) noexcept {
-        stage1_.set_cutoff(cutoff_hz, dt);
-        stage2_.set_cutoff(cutoff_hz, dt);
-        stage3_.set_cutoff(cutoff_hz, dt);
+        stage1_.set_cutoff(cutoff_hz * kCutoffCorrection, dt);
+        stage2_.set_cutoff(cutoff_hz * kCutoffCorrection, dt);
+        stage3_.set_cutoff(cutoff_hz * kCutoffCorrection, dt);
     }
 
     constexpr float update(float input) noexcept {

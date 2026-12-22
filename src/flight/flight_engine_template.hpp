@@ -11,7 +11,8 @@
 #ifndef FLIGHT_ENGINE_TEMPLATE_HPP
 #define FLIGHT_ENGINE_TEMPLATE_HPP
 
-#include "coroutine_task.hpp"
+#include "gps_tlp.hpp"
+#include "asp_coro.hpp"
 #include "tlp_ring.hpp"
 #include "pcie_bar_map.hpp"
 #include "imu_pcie_driver.hpp"
@@ -32,6 +33,8 @@
 #include <tuple>
 #include <type_traits>
 #include <cstring>
+#include <cmath>
+#include <algorithm>
 
 namespace abstractx::flight {
 
@@ -69,8 +72,13 @@ public:
     constexpr FlightEngine(TargetPlatform& target, GpsDriver& gps) noexcept
         : target_(target), gps_driver_(gps) {}
 
-    // Main Coroutine Loop: Executed via C++20 co_await
-    Task<void> run_loop(SpscTlpRing<64>& telemetry_ring, SpscTlpRing<64>& logging_ring) {
+    // Sensor packets for the flight loop. Filled on the AbstractX thread only: by the IMU stream
+    // task, and by feed_telemetry() for a ring another thread or core writes.
+    using TelemetryQueue = coro::AsyncQueue<Tlp64, 64>;
+
+    // The flight loop, on AbstractX's runtime: spawned once (abstractx::spawn), then it waits for
+    // the next sensor packet. Nothing calls resume() on it.
+    coro::Task<void> run_loop(TelemetryQueue& telemetry, SpscTlpRing<64>& logging_ring) {
         ahrs_imu_.reset();
         pos_estimator_.reset();
         gyro_spectral_.init(100, 1000);
@@ -83,14 +91,10 @@ public:
         auto ez_profile = ezTuneUpdate();
         (void)ez_profile;
 
-        uint64_t step_count = 0;
-
         while (system_running_) {
-            step_count++;
-
-            // 1. Process incoming TLP telemetry stream
-            while (!telemetry_ring.empty()) {
-                Tlp64 tlp = co_await ImuSampleAwaiter<SpscTlpRing<64>>{telemetry_ring};
+            {
+                // 1. Wait for the next TLP of the telemetry stream
+                Tlp64 tlp = co_await telemetry.pop();
 
                 // Asynchronous BAR Address Demultiplexing & Auto-DMA Stream Ingestion
                 const uint32_t bar_id = tlp.wire.target_address & 0xF000u;
@@ -107,35 +111,8 @@ public:
                 }
 
                 // Event-Driven GPS Position & Velocity Correction (Asynchronous UART DMA completion or Tag 2)
-                if (bar_id == bar::GpsBase || (is_stream && tag == 2) || (tlp.wire.target_address == 0x40005000u)) {
-                    const uint8_t* p = tlp.wire.payload;
-                    int32_t itow = 0;
-                    int32_t lat_i = 0;
-                    int32_t lon_i = 0;
-                    int32_t alt_i = 0;
-                    int32_t spd_i = 0;
-                    int32_t head_i = 0;
-                    std::memcpy(&itow, p, 4);
-                    std::memcpy(&lat_i, p + 4, 4);
-                    std::memcpy(&lon_i, p + 8, 4);
-                    std::memcpy(&alt_i, p + 12, 4);
-                    std::memcpy(&spd_i, p + 16, 4);
-                    std::memcpy(&head_i, p + 20, 4);
-                    uint8_t sats = p[24];
-                    uint8_t fix = p[25];
-
-                    if (lat_i != 0 || lon_i != 0 || fix > 0) {
-                        drivers::gps::GpsSample s{};
-                        s.latitude_1e7 = lat_i;
-                        s.longitude_1e7 = lon_i;
-                        s.altitude_cm = alt_i / 10;
-                        s.vel_n_cms = static_cast<int16_t>(spd_i / 10);
-                        s.ground_course_decideg = static_cast<uint16_t>(head_i / 10000);
-                        s.num_sats = sats;
-                        s.fix_type = (fix > 0) ? drivers::gps::GpsFixType::Fix3D : drivers::gps::GpsFixType::NoFix;
-                        s.valid = (fix > 0);
-                        gps_driver_.inject_msp_gps(s);
-                    }
+                if (bar_id == bar::GpsBase || (is_stream && tag == drivers::gps::kGpsSampleTag) || (tlp.wire.target_address == 0x40005000u)) {
+                    gps_driver_.accept(drivers::gps::gps_from_tlp(tlp));
 
                     const auto& gps_sample = gps_driver_.latest_sample();
                     if (gps_sample.valid) {
@@ -144,7 +121,8 @@ public:
                         float alt_m  = static_cast<float>(gps_sample.altitude_cm) * 0.01f;
                         float vel_n = static_cast<float>(gps_sample.vel_n_cms) * 0.01f;
                         float vel_e = static_cast<float>(gps_sample.vel_e_cms) * 0.01f;
-                        pos_estimator_.correct_gps(lat_deg, lon_deg, alt_m, vel_n, vel_e, static_cast<float>(gps_sample.hdop_centi) * 0.01f, gps_sample.num_sats);
+                        pos_estimator_.correct_gps(lat_deg, lon_deg, alt_m, vel_n, vel_e, static_cast<float>(gps_sample.eph_cm) * 0.01f, gps_sample.num_sats);
+                        pos_estimator_.correct_gps_height(alt_m, static_cast<float>(gps_sample.vel_d_cms) * 0.01f, static_cast<float>(gps_sample.epv_cm) * 0.01f);
                     }
                     (void)logging_ring.push(tlp);
                     continue;
@@ -175,6 +153,15 @@ public:
 
                 // High-Rate IMU Path (DRDY Auto-DMA: Tag 1, bar::ImuBase, or default stream)
                 auto imu = ImuDriver::parse_tlp(tlp);
+
+                // Step time from the sample's own timestamp. The first sample, a timestamp that
+                // does not advance and a gap over 0.1 s use the nominal 1 ms.
+                float dt_s = 0.001f;
+                if (last_imu_timestamp_ns_ != 0u && imu.timestamp_ns > last_imu_timestamp_ns_) {
+                    const float measured = static_cast<float>(imu.timestamp_ns - last_imu_timestamp_ns_) * 1e-9f;
+                    if (measured <= 0.1f) dt_s = measured;
+                }
+                last_imu_timestamp_ns_ = imu.timestamp_ns;
 
                 // 2. Dynamic Gyro Notch Spectral Analysis (INAV gyroanalyse.c)
                 gyro_spectral_.push(0, imu.gyro_deg_s[0]);
@@ -211,13 +198,12 @@ public:
                 auto attitude = ahrs_imu_.update(
                     accel_v,
                     gyro_v,
-                    0.001f,
+                    dt_s,
                     has_mag_ ? &latest_mag_bf_ : nullptr
                 );
-                (void)attitude;
 
                 // Inertial Accel Prediction
-                pos_estimator_.predict_imu(accel_g, ahrs_imu_, 0.001f);
+                pos_estimator_.predict_imu(accel_g, ahrs_imu_, dt_s);
 
                 // 5. INAV 3D Autonomous Guidance (INAV navigation.c)
                 const auto& est_state = pos_estimator_.state();
@@ -231,7 +217,7 @@ public:
                 nav_state.mode = NavMode::ReturnToHome;
                 nav_state.home_set = true;
 
-                NavCommand nav_cmd = nav_engine_.update(nav_state, 0.001f);
+                NavCommand nav_cmd = nav_engine_.update(nav_state, dt_s);
 
                 // Wind Velocity Estimation (INAV wind_estimator.c)
                 (void)wind_estimator_.update(
@@ -240,24 +226,25 @@ public:
                     attitude.yaw_deg,
                     latest_airspeed_m_s_,
                     has_airspeed_,
-                    0.001f
+                    dt_s
                 );
 
                 // 6. Rate Control & PID Dynamics (INAV pid.c)
-                Axis3f target_rates{
-                    nav_cmd.target_roll_deg * 2.0f,
-                    nav_cmd.target_pitch_deg * 2.0f,
-                    nav_cmd.target_yaw_rate_deg_s
-                };
+                // The navigation engine gives target ANGLES. The angle loop makes the rate setpoint:
+                // level gain x (target angle - attitude), limited (PidController, pid.hpp).
+                const Axis3f target_rates = pid_controller_.calculate_angle_mode_rates(
+                    Axis3f{nav_cmd.target_roll_deg, nav_cmd.target_pitch_deg, 0.0f},
+                    Axis3f{attitude.roll_deg, attitude.pitch_deg, attitude.yaw_deg},
+                    nav_cmd.target_yaw_rate_deg_s);
+                last_rate_setpoint_ = target_rates;
 
-                PidState pid_out = pid_controller_.update(target_rates, notch_filtered_gyro, 0.5f, 0.001f);
+                PidState pid_out = pid_controller_.update(target_rates, notch_filtered_gyro, 0.5f, dt_s);
 
                 // 7. Motor Mixing & DShot Telemetry Output (INAV mixer.c)
+                // The mixer result is not sent to any motor: this engine has no arming and no failsafe.
                 (void)quad_mixer_.mix(0.5f, pid_out);
                 (void)logging_ring.push(tlp);
             }
-
-            co_await YieldTick{};
         }
 
         co_return;
@@ -268,6 +255,7 @@ public:
     [[nodiscard]] const InavImu& ahrs_imu() const noexcept { return ahrs_imu_; }
     [[nodiscard]] const InavPosEstimator& pos_estimator() const noexcept { return pos_estimator_; }
     [[nodiscard]] const NavigationEngine& nav_engine() const noexcept { return nav_engine_; }
+    [[nodiscard]] const Axis3f& last_rate_setpoint() const noexcept { return last_rate_setpoint_; }
 
 private:
     TargetPlatform& target_;
@@ -288,7 +276,23 @@ private:
     bool has_mag_{false};
     float latest_airspeed_m_s_{0.0f};
     bool has_airspeed_{false};
+    uint64_t last_imu_timestamp_ns_{0};
+    Axis3f last_rate_setpoint_{};
 };
+
+// Moves the packets waiting in a ring that another thread or core fills into the flight loop's
+// queue. Call it on the AbstractX thread (the one that calls step()). Stops when the queue is full:
+// the rest stays in the ring. Returns the number moved.
+template <size_t N, size_t QueueCapacity>
+inline size_t feed_telemetry(SpscTlpRing<N>& ring, coro::AsyncQueue<Tlp64, QueueCapacity>& queue) noexcept {
+    size_t moved = 0u;
+    Tlp64 tlp{};
+    while (moved < N && !queue.full() && ring.pop(tlp)) {
+        (void)queue.try_push(tlp);
+        ++moved;
+    }
+    return moved;
+}
 
 } // namespace abstractx::flight
 

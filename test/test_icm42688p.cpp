@@ -13,14 +13,20 @@
  *  4. a DMA_STREAM sample parses to g, deg/s and degC
  *  5. a silent bus does not hang: with_timeout returns the timeout
  *  6. 1000 inits: the coroutine pool and the engine stay flat
+ *  7. SITL: against the simulator's chip model (its own register file, written from the datasheet)
+ *     no sample comes before the driver has configured the chip and armed the stream; after that
+ *     each simulator step gives one sample, and it parses to the simulator's own accel and gyro
  */
 #undef NDEBUG
 #include "icm42688p.hpp"
 
 #include "abstractx/abstractx.hpp"
+#include "hardware_simulator.hpp"
+#include "imu_board.hpp"
 
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <variant>
 
@@ -198,6 +204,61 @@ int main() {
         assert(coro::coro_pool_high_water() == hw && coro::coro_pool_used() == used && "no frame leak");
         assert(g_tx.empty() && g_rx.empty() && Dispatcher::dropped_resumes() == 0);
         std::printf("[+] 6 1000 inits: pool high water %zu B, used %zu B, unchanged\n", hw, used);
+    }
+    {   // 7
+        static SpscTlpRing<> tx, rx;
+        static coro::CoroutineIoEngine io{tx, rx};
+        static sitl::HardwareSimulator sim{};
+        const auto board = target::common::imu_board(ConfigRegistry::get().sensor);
+        sim.use_chip_model(board.dev.bus_id, board.dev.cs);
+        sim.set_motor(0, 1600);   // rear right and front right faster: +roll
+        sim.set_motor(1, 1600);
+        sim.set_motor(2, 1400);
+        sim.set_motor(3, 1400);
+        static Icm42688p sitl_imu{io, board.dev, target::common::imu_config(ConfigRegistry::get().sensor)};
+
+        static int samples = 0;
+        static bool up = false;
+        static drivers::imu::ImuSample last{};
+        auto flight = []() -> coro::Task<void> {
+            const auto r = co_await coro::with_timeout(sitl_imu.init_async(), hal::get_timer_driver(), 2'000'000u);
+            const auto* res = std::get_if<0>(&r);
+            if (res == nullptr || *res != ImuInitResult::Ok) co_return;
+            if (!co_await sitl_imu.arm_drdy_stream(target::common::imu_board(ConfigRegistry::get().sensor).drdy)) co_return;
+            up = true;
+            for (;;) {
+                const Tlp64 t = co_await io.async_await_stream(Channel::Telemetry);
+                last = Icm42688p::parse_sample(t);
+                ++samples;
+            }
+        };
+        auto bus = [&] {
+            sim.service_bus(tx, rx);
+            (void)io.poll_completions();
+            (void)abstractx::step();
+        };
+        // before the driver ran: the board is silent however long the simulator steps
+        for (int i = 0; i < 50; ++i) { sim.step(1000, rx); bus(); }
+        assert(rx.empty() && io.stream_drops(static_cast<uint8_t>(Channel::Telemetry)).no_consumer == 0 &&
+               "no DRDY before the chip is configured and the stream armed");
+
+        auto task = flight();
+        (void)task.resume();  // resume: starts the never-run task once
+        const uint64_t give_up = hal::get_timer_driver().get_time_us() + 5'000'000u;
+        while (!up && hal::get_timer_driver().get_time_us() < give_up) bus();
+        assert(up && sim.stream_enabled() && "init and arm against the chip model");
+        assert(samples == 0);
+        for (int i = 0; i < 100; ++i) { sim.step(1000, rx); bus(); }
+        assert(samples == 100 && "one sample per simulator step");
+        const float roll = sim.roll_deg();
+        assert(roll > 1.0f && "the simulated vehicle rolled");
+        const float c = std::cos(roll * 0.0174532925f), sn = std::sin(roll * 0.0174532925f);
+        auto near = [](float a, float b, float tol) { return std::fabs(a - b) <= tol; };
+        assert(near(last.accel_g[0], 0.0f, 0.002f) && near(last.accel_g[1], sn, 0.002f) && near(last.accel_g[2], c, 0.002f));
+        assert(last.gyro_deg_s[0] > 10.0f && near(last.gyro_deg_s[1], 0.0f, 0.1f) && near(last.temperature_c, 25.0f, 0.01f));
+        assert(last.timestamp_ns == sim.timestamp_ns());
+        std::printf("[+] 7 SITL chip model: silent before arm, then 100 samples; roll rate %.1f deg/s\n",
+                    static_cast<double>(last.gyro_deg_s[0]));
     }
     std::puts("[SUCCESS] ICM-42688-P on AbstractX's runtime and SPI bridge [SPEC-DRV-01]");
     return 0;

@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cmath>
 #include <array>
+#include "mc_altitude_control.hpp"
 #include <algorithm>
 #include "pos_estimator.hpp"
 
@@ -67,6 +68,8 @@ struct NavWaypoint {
 };
 
 struct NavState {
+    float avg_gyro_dps{0.0f};     // averageAbsGyroRates(), for the landing detector
+    bool height_valid{true};      // height and vertical speed are corrected by a sensor
     float pos_x_m{0.0f}; // North
     float pos_y_m{0.0f}; // East
     float pos_z_m{0.0f}; // Down (-alt)
@@ -92,6 +95,7 @@ struct NavCommand {
 };
 
 struct NavConfig {
+    McAltitudeConfig altitude{};          // INAV's altitude control and landing settings
     float max_speed_horizontal_m_s{8.0f}; // Maximum cruise speed
     float max_speed_vertical_m_s{2.5f};   // Maximum climb speed
     float max_speed_land_m_s{0.75f};      // Final touchdown speed
@@ -150,6 +154,13 @@ public:
         }
     }
 
+    // Start the return and the landing again from the first phase
+    void restart() noexcept {
+        state_.rth_phase = RthPhase::ClimbToSafeAlt;
+        hover_timer_s_ = 0.0f;
+        start_landing();
+    }
+
     void add_waypoint(const NavWaypoint& wp) noexcept {
         if (waypoint_count_ < MAX_WAYPOINTS) {
             waypoints_[waypoint_count_++] = wp;
@@ -174,7 +185,12 @@ public:
         state_.vel_x_m_s = current_state.vel_x_m_s;
         state_.vel_y_m_s = current_state.vel_y_m_s;
         state_.vel_z_m_s = current_state.vel_z_m_s;
-        state_.mode = current_state.mode;
+        state_.avg_gyro_dps = current_state.avg_gyro_dps;
+        state_.height_valid = current_state.height_valid;
+        if (state_.mode != current_state.mode) {
+            set_mode(current_state.mode);   // a mode starts from its first phase
+            restart();
+        }
 
         NavCommand cmd{};
         cmd.target_throttle = 1500;
@@ -230,10 +246,8 @@ public:
             case NavMode::EmergencyLand: {
                 cmd.target_pitch_deg = 0.0f;
                 cmd.target_roll_deg = 0.0f;
-                cmd.target_throttle = 1350; // Descent throttle
-                if (current_alt_m <= 0.3f) {
-                    cmd.request_disarm = true;
-                }
+                cmd.target_throttle = land(McAltitudeController::Mode::Emergency, dt_s);
+                cmd.request_disarm = landed_;
                 return cmd;
             }
 
@@ -253,8 +267,28 @@ public:
     [[nodiscard]] const NavState& state() const noexcept { return state_; }
 
 private:
+    void start_landing() noexcept {
+        altitude_.reset(config_.altitude, -state_.vel_z_m_s * 100.0f);
+        detector_.reset();
+        landed_ = false;
+    }
+
+    // One step of an automatic landing: INAV's throttle, and landed_ from its landing detector
+    [[nodiscard]] uint16_t land(McAltitudeController::Mode mode, float dt_s) noexcept {
+        const McAltitudeConfig& cfg = config_.altitude;
+        const float vel_up = -state_.vel_z_m_s * 100.0f;
+        float throttle = cfg.failsafe_throttle;   // no usable height: failsafe_throttle, as INAV
+        if (state_.height_valid) {
+            throttle = altitude_.update(cfg, mode, -state_.pos_z_m * 100.0f, vel_up, dt_s);
+        } else {
+            altitude_.reset(cfg, vel_up);
+        }
+        const float vel_xy = 100.0f * std::sqrt(state_.vel_x_m_s * state_.vel_x_m_s + state_.vel_y_m_s * state_.vel_y_m_s);
+        landed_ = detector_.update(cfg, mode, vel_up, vel_xy, state_.avg_gyro_dps, throttle, state_.height_valid, dt_s) || landed_;
+        return static_cast<uint16_t>(throttle);
+    }
+
     [[nodiscard]] NavCommand process_rth_state_machine(float current_alt_m, float dt_s) noexcept {
-        (void)dt_s;
         NavCommand cmd{};
         const float dist_to_home_n = home_pos_n_m_ - state_.pos_x_m;
         const float dist_to_home_e = home_pos_e_m_ - state_.pos_y_m;
@@ -290,18 +324,19 @@ private:
                 cmd = calculate_horizontal_tilt(home_pos_n_m_, home_pos_e_m_);
                 cmd.target_throttle = calculate_vertical_throttle(config_.rth_safe_altitude_m, current_alt_m);
 
-                hover_timer_s_ += 0.02f;
+                hover_timer_s_ += dt_s;
                 if (hover_timer_s_ >= 2.0f) { // Hover for 2.0s before descent
                     state_.rth_phase = RthPhase::DescentToGround;
+                    start_landing();
                 }
                 break;
             }
 
             case RthPhase::DescentToGround: {
                 cmd = calculate_horizontal_tilt(home_pos_n_m_, home_pos_e_m_);
-                cmd.target_throttle = 1350; // Controlled descent
+                cmd.target_throttle = land(McAltitudeController::Mode::Land, dt_s);
 
-                if (current_alt_m <= 0.4f) { // Touchdown detected
+                if (landed_) {
                     state_.rth_phase = RthPhase::TouchdownDisarm;
                 }
                 break;
@@ -372,6 +407,9 @@ private:
     float hold_alt_m_{0.0f};
 
     float hover_timer_s_{0.0f};
+    McAltitudeController altitude_{};
+    McLandingDetector detector_{};
+    bool landed_{false};
 
     std::array<NavGeoPoint, MAX_SAFEHOMES> safehomes_{};
     std::array<NavWaypoint, MAX_WAYPOINTS> waypoints_{};

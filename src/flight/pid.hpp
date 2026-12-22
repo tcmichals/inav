@@ -117,6 +117,25 @@ struct PidConfig {
     float angle_earth_ref{1.0f};     // Earth-reference turn coordination gain
 };
 
+// Output scaling, from Betaflight at d593400a0 (pid.h, pid_init.c, pid.c, mixer.c):
+//   Kp = PTERM_SCALE * P, Ki = ITERM_SCALE * I, Kd = DTERM_SCALE * D,
+//   Kf = FEEDFORWARD_SCALE * 0.01 * F                                    (pid_init.c)
+//   P = Kp * error, I += Ki * error * dT, D = -Kd * d(gyro)/dt,
+//   F = Kf * d(setpoint)/dt, with rates in deg/s                         (pid.c)
+//   motor mix = Sum / PID_MIXER_SCALING * mixer weight, on the 0..1 motor range   (mixer.c)
+// PidState here is already on the 0..1 motor range (Mixer adds it to the throttle unchanged), so
+// every term carries the division by PID_MIXER_SCALING (1000):
+//   P gain 45, error 100 deg/s:        100 * 45 * 0.032029 / 1000 = 0.1441
+//   I gain 40, error 100 deg/s, 0.1 s: 100 * 40 * 0.244381 * 0.1 / 1000 = 0.0978
+//   D gain 30, gyro 1000 deg/s^2:      -1000 * 30 * 0.000529 / 1000 = -0.0159
+//   F gain 60, setpoint 1000 deg/s^2:  1000 * 60 * 0.013754 * 0.01 / 1000 = 0.0083
+// The I limit 0.40 below equals Betaflight's default itermWindup 80 % of pidSumLimit 500, / 1000.
+inline constexpr float PID_MIXER_SCALING = 1000.0f;
+inline constexpr float PTERM_SCALE = 0.032029f / PID_MIXER_SCALING;
+inline constexpr float ITERM_SCALE = 0.244381f / PID_MIXER_SCALING;
+inline constexpr float DTERM_SCALE = 0.000529f / PID_MIXER_SCALING;
+inline constexpr float FEEDFORWARD_SCALE = 0.013754f * 0.01f / PID_MIXER_SCALING;
+
 class PidController {
 public:
     explicit PidController(const PidConfig& config = PidConfig{}) noexcept
@@ -139,8 +158,11 @@ public:
         prev_setpoint_ = Axis3f{};
         prev_throttle_ = 0.0f;
         ag_accumulator_ = 0.0f;
+        prev_setpoint_delta_ = Axis3f{};
 
         for (size_t axis = 0; axis < 3; ++axis) {
+            iterm_relax_lpf_[axis].reset(0.0f);   // these two kept a NaN across disarm and re-arm
+            d_boost_lpf_[axis].reset(0.0f);
             ff_filter_[axis].reset(0.0f);
             dterm_lpf1_[axis].reset(0.0f);
             dterm_lpf2_[axis].reset(0.0f);
@@ -259,7 +281,7 @@ public:
 
             // --- P-Term (with TPA scaling) ---
             const float kp_effective = config_.kp[axis] * tpa_factor;
-            state.p_out[axis] = (error * kp_effective) * 0.032f; // Scaled to normalized range
+            state.p_out[axis] = (error * kp_effective) * PTERM_SCALE;
 
             // --- I-Term (with Anti-Gravity, I-Term Relax, and Anti-Windup Clamping) ---
             float iterm_relax_factor = 1.0f;
@@ -270,7 +292,7 @@ public:
             }
 
             const float ki_effective = config_.ki[axis] * ag_multiplier * iterm_relax_factor;
-            i_term_[axis] += (error * ki_effective * dt_s) * 0.032f;
+            i_term_[axis] += (error * ki_effective * dt_s) * ITERM_SCALE;
             i_term_[axis] = std::clamp(i_term_[axis], -0.40f, 0.40f);
             state.i_out[axis] = i_term_[axis];
 
@@ -302,7 +324,7 @@ public:
 
             const float kd_effective = (dynamic_d > 0.0f ? dynamic_d : config_.kd[axis]) * tpa_factor * d_boost_factor;
 
-            state.d_out[axis] = (-filtered_d * kd_effective) * 0.0005f;
+            state.d_out[axis] = (-filtered_d * kd_effective) * DTERM_SCALE;
 
             // --- Feedforward 2.0 (Betaflight) ---
             const float raw_ff = (setpoint - prev_setpoint_[axis]) / dt_s;
@@ -310,7 +332,7 @@ public:
 
             // Smooth feedforward with PT1 filter to reject jitter
             const float smooth_ff = ff_filter_[axis].update(raw_ff);
-            state.ff_out[axis] = (smooth_ff * config_.kff[axis]) * 0.0005f;
+            state.ff_out[axis] = (smooth_ff * config_.kff[axis]) * FEEDFORWARD_SCALE;
 
             // --- Total Axis Output ---
             state.total_out[axis] = state.p_out[axis] + state.i_out[axis] + state.d_out[axis] + state.ff_out[axis];
@@ -335,22 +357,35 @@ private:
         ag_filter_.set_cutoff(config_.anti_gravity_cutoff_hz, 0.001f);
     }
 
-    // Rotates the 3D I-term vector in the body frame by angular velocity vector:
+    // The I-term vector stays fixed in space while the body turns, so in body axes it turns the
+    // other way: dI = -(omega x I) * dt. Done as three small single-axis rotations in the order
+    // roll, pitch, yaw, each using the result of the one before, which is the formula of
+    // Betaflight's rotateVector() / rotateItermAndAxisError() (pid.c at d593400a0).
+    // Example: I = (0, 0.1, 0), roll rate +100 deg/s, dt 0.001 s (wx = 0.00174533 rad):
+    //   I becomes (0, 0.1, -0.000174533).
     void rotate_iterm(const Axis3f& gyro_dps, float dt_s) noexcept {
         constexpr float DEG_TO_RAD = 0.017453292519943295f;
         const float wx = gyro_dps.roll * DEG_TO_RAD * dt_s;
         const float wy = gyro_dps.pitch * DEG_TO_RAD * dt_s;
         const float wz = gyro_dps.yaw * DEG_TO_RAD * dt_s;
 
-        // Small angle approximation for rotation matrix:
-        // I_new = I_old + (omega x I_old)
-        const float ix = i_term_.roll;
-        const float iy = i_term_.pitch;
-        const float iz = i_term_.yaw;
+        float ix = i_term_.roll;
+        float iy = i_term_.pitch;
+        float iz = i_term_.yaw;
 
-        i_term_.roll  += (wy * iz - wz * iy);
-        i_term_.pitch += (wz * ix - wx * iz);
-        i_term_.yaw   += (wx * iy - wy * ix);
+        const float iy_a = iy + iz * wx;   // about roll
+        iz -= iy * wx;
+        iy = iy_a;
+        const float iz_b = iz + ix * wy;   // about pitch
+        ix -= iz * wy;
+        iz = iz_b;
+        const float ix_c = ix + iy * wz;   // about yaw
+        iy -= ix * wz;
+        ix = ix_c;
+
+        i_term_.roll = ix;
+        i_term_.pitch = iy;
+        i_term_.yaw = iz;
     }
 
     PidConfig config_{};

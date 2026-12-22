@@ -74,6 +74,15 @@ public:
     void inject_msp_gps(const GpsSample& sample) noexcept {
         latest_sample_ = sample;
         latest_sample_.valid = (sample.fix_type != GpsFixType::NoFix);
+        latest_sample_.eph_cm = 100;   // MSP carries no accuracy: INAV uses 1 m
+        latest_sample_.epv_cm = 100;
+        sample_count_++;
+        state_ = InitState::Configured;
+    }
+
+    // A sample that was decoded elsewhere (UbloxGps, a telemetry packet)
+    void accept(const GpsSample& sample) noexcept {
+        latest_sample_ = sample;
         sample_count_++;
         state_ = InitState::Configured;
     }

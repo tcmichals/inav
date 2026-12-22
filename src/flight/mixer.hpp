@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <array>
+#include <cmath>
 #include <algorithm>
 
 namespace abstractx::flight {
@@ -47,7 +48,9 @@ public:
     constexpr explicit Mixer(const std::array<MixRule, OutputCount>& rules, AirframeType type = AirframeType::Multirotor) noexcept 
         : rules_(rules), type_(type) {}
 
-    // Mix Throttle (0..1) + PID outputs (Roll, Pitch, Yaw) with AirMode & Saturation Scaling
+    // Mix Throttle (0..1) + PID outputs (Roll, Pitch, Yaw) with AirMode & Saturation Scaling.
+    // pid.total_out is on the same 0..1 motor range as the throttle: PidController has already
+    // divided by Betaflight's PID_MIXER_SCALING (see pid.hpp), so nothing is scaled here.
     [[nodiscard]] std::array<uint16_t, OutputCount> mix(float throttle, const PidState& pid, bool airmode = true) const noexcept {
         std::array<float, OutputCount> raw_out{};
         float max_val = -1e9f;
@@ -98,6 +101,14 @@ public:
 
         // 3. Final Clamp & Convert to Microseconds (1000..2000 us)
         std::array<uint16_t, OutputCount> outputs{};
+        // A NaN or infinite input (throttle or PID) makes every mix value useless, and casting
+        // NaN to an integer is undefined: all outputs go to the minimum instead.
+        for (size_t i = 0; i < OutputCount; ++i) {
+            if (!std::isfinite(raw_out[i])) {
+                outputs.fill(1000);
+                return outputs;
+            }
+        }
         for (size_t i = 0; i < OutputCount; ++i) {
             float out = std::clamp(raw_out[i], 0.0f, 1.0f);
             outputs[i] = static_cast<uint16_t>(1000.0f + (out * 1000.0f));

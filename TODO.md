@@ -74,17 +74,17 @@
 
 ## 3. Master Porting & Verification Checklist
 
-### Phase 1: Core Dynamics & Mathematical Filtering (100% COMPLETE)
+### Phase 1: Core Dynamics & Mathematical Filtering (written; compared with INAV only where section 5a says so)
 - [x] **1.1 Biquad & PT1/PT2/PT3 Filter Stages**: Upstream bit-exact matching `filter.c`.
 - [x] **1.2 Dual Dynamic Notch Filters**: Real-time frequency tracking and Q-factor attenuation.
 - [x] **1.3 Betaflight Rate PID Controller**: P, I, D, Feedforward, D-term LPF1/LPF2, TPA curve.
 - [x] **1.4 Mahony AHRS 9-DoF Fusion**: Gyro integration, Accel gravity tilt, Magnetometer yaw correction.
 - [x] **1.5 Fixed-Wing & Multirotor Mixers**: Multi-actuator motor and servo mixing matrices.
 - [x] **1.6 BareCTF 1.8 Flight Telemetry Logger**: Zero-copy binary logging with UDP stream server.
-- [x] **1.7 Differential Parity Test Suite**: Bit-exact validation against upstream C files (8/8 tests pass).
+- [ ] **1.7 Differential Parity Test Suite**: the tests compare with formulas typed by hand; they do not read or build INAV's source. A test against `external/inav` is open.
 - [x] **1.8 20-Suite CppUTest Runner**: Complete unit test coverage (`./run_unit_tests` 100% pass).
 
-### Phase 2: Navigation & Advanced Avionics (100% COMPLETE)
+### Phase 2: Navigation & Advanced Avionics (written; compared with INAV only where section 5a says so)
 - [x] **2.1 INAV Position Estimator (xy/z inertial fusion)**: GPS and Barometer sensor fusion.
 - [x] **2.2 Navigation State Machine**: RTH, POSHOLD, Waypoint Mission, Failsafe Land.
 - [x] **2.3 INAV EZ-Tune & AutoTune Profiles**: Automated PID gain scheduling and rate optimization.
@@ -93,7 +93,7 @@
 - [x] **2.6 Pitot Tube Airspeed Driver & Rangefinder**: Differential dynamic pressure and tilt compensation.
 - [x] **2.7 Optical Flow C++20 Ground Velocity Estimator**: Rangefinder fusion and gyro compensation.
 
-### Phase 3: Hardware Ingestion & Auto-DMA Infrastructure (100% COMPLETE)
+### Phase 3: Hardware Ingestion & Auto-DMA Infrastructure (written; open items in section 5a)
 - [x] **3.1 Zero-Copy Auto-DMA Manager**: Dedicated managers for IMU burst, Baro, Mag, GPS UART.
 - [x] **3.2 Concurrency top-half/bottom-half refactoring**: Queue naming audit (`DedicatedSpscChannel`, `TlpChannelMultiplexer`, `MpscEventQueue`).
 - [x] **3.3 Pico 2 W Asymmetric Multicore Architecture**: Formal Core 0 vs Core 1 execution pipeline.
@@ -147,7 +147,7 @@
     * **Dual SPI FPGA Interface**: Low-latency hardware driver (`FpgaDualSpiDriver` on PB11..PB14) for companion FPGA.
     * **VirtIO RPMsg Channel**: Streams 64B TLPs directly over `abstractx-tlp` (addr 1024) to Linux PREEMPT_RT.
     * **AbstractX HAL Extensions**: Added `E906Uart3Driver` and `E906Twi1Driver` to `targets/allwinner_e906/src/platform.cpp`, exposed through `hal::get_uart_port(3)` and `hal::get_i2c_driver(1)`.
-    * **AbstractX Applib Linked**: Linked `abstractx_applib` with `applib::drivers::imu::Icm42688p`, `applib::drivers::mag::Compass`, and `applib::drivers::gps::UbloxGps`.
+    * **AbstractX Applib Linked** (withdrawn: `inav_e906_app` was removed 2026-10-27, flight code uses inav's own chip drivers, `[SPEC-DRV-01]`): Linked `abstractx_applib` with `applib::drivers::imu::Icm42688p`, `applib::drivers::mag::Compass`, and `applib::drivers::gps::UbloxGps`.
   - Enhanced `src/target/linux_sbc/linux_sbc_main.cpp`: Ingests directly from `/dev/rpmsg0` (`abstractx-tlp`) with sub-microsecond latency.
   - Verified live on Cubie A5E with zero Python processes: `inav_linux_sbc` actively receives real-time attitude vectors and serves MSP over TCP 5760.
 - [ ] **Transition Ethernet to Wi-Fi for Airborne Quad Deployment**:
@@ -202,7 +202,32 @@ Consolidate INAV Configurator, Betaflight Configurator, `python-imgui-esc-config
 - [ ] **5.4 Embed [`python-imgui-esc-configurator`](https://github.com/tcmichals/python-imgui-esc-configurator)**: Drop directly into Studio as `tab_esc.py` sharing the same ImGui frame loop.
 - [ ] **5.5 Multi-Transport Selector**: Add top-bar unified connection selector (`[Serial / TCP 5760 / SSH 192.168.3.3]`).
 
+### Parity with INAV and the A7Z (2026-12-22)
+Compared with INAV's source: rate PID scaling and PT2/PT3 (Betaflight), dynamic low-pass, emergency landing and landing detector, GPS weights and fix check, u-blox setup.
+- [ ] **inav program for the A7Z's E902**: none exists. It needs a target that starts AbstractX and runs the IMU, GPS and compass drivers; DShot goes out through the FPGA.
+- [ ] **HMC5883L compass driver** (measured on the A5E at `0x1E`), on AbstractX's I2C.
+- [ ] **GPS with a real receiver**: NEO-M8N, first the Pico, then the E902.
+- [ ] **Packets from the AbstractX example `gps_imu_app`** carry no GPS accuracy: `inav_linux_sbc` refuses those fixes.
+- [ ] **A test that reads INAV's settings and constants from `external/inav`** and fails when ours differ.
+- [ ] **Remaining differences** (RC loss time, recovery, RTH throttle and more): `docs/ENGINEERING_LOG.md`, 2026-12-22.
+- [ ] **Every other flight function** (navigation, filters, tuning, estimator prediction): compare with INAV's source.
+
 ---
+
+## 5a. Open Decisions after the 2026-12-22 Fault Fixes (owner)
+
+See `docs/ENGINEERING_LOG.md`, entry of 2026-12-22. Nothing here is implemented.
+
+- [ ] Move INAV to AbstractX's coroutine runtime and delete `src/abstractx_engine/coroutine_task.hpp` (repaired in place for now).
+  - [x] Phase 1 (2026-12-22): ICM-42688-P. SITL, both Pico programs, `linux_sbc_main.cpp`, `FlightEngine::run_loop` and their tests run on AbstractX's runtime with the one `Icm42688p` driver; the old ICM variants are deleted. Not run on hardware.
+  - [ ] Left on the old engine (owner to say which chips are fitted): BMP280, DPS310, MS5611, QMC5883L, IST8310, BMI088, MPU6000, MS4525DO, MAX7456 with `tlp_channel.hpp` and `bus_concepts.hpp` (which `config_registry.hpp` includes for its pin structs), `linux_fpga_transport.hpp`, and the tests `test_main.cpp` (tests 1, 17, 20 and the driver tests), `test_scheduler_benchmark.cpp`, `test_full_stack_parity.cpp`, `test_coroutine_engine.cpp`. `ABSTRACTX_NO_TASK_ALIASES` in `CMakeLists.txt` goes with it.
+- [ ] Altitude hold and landing: `NavCommand::target_throttle` and `request_disarm` are computed and used by nobody; SITL keeps the pilot's (or last received) throttle in RTH and in failsafe.
+- [ ] Failsafe: what stage 1 and stage 2 do with the throttle, the 300 ms RC age limit, and whether RC loss while disarmed or on the ground should disarm.
+- [ ] PID: output limit (Betaflight `pidSumLimit` 500 and 400 for yaw; here 1.0 of the motor range), yaw I limit (Betaflight 320; here 0.40 on all axes), gains and filter rates fixed at 1 kHz in `init_filters()`.
+- [ ] Airmode default (`Mixer::mix(..., airmode = true)`) with no arming or throttle condition.
+- [ ] GPS frame of `FlightEngine`: no sender in this repo writes HDOP at payload bytes 26..27, so such fixes stay refused; `gps_reaccept_frames` 10 is a first value.
+- [ ] `FlightEngine` routes TLPs with `target_address & 0xF000` against the BAR constants, has no arming, RC or failsafe, and always runs RTH; its mixer output is discarded and must stay so until those exist.
+- [ ] Pico 2 W: build and bench the driver init sequences, whose waits now last their real time.
 
 ## 6. Submodule & Maintenance Tasks
 

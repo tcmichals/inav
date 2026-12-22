@@ -77,8 +77,12 @@ public:
     }
 
 
-    void correct_gps(double lat, double lon, float alt_m, float vel_n, float vel_e, float hdop, uint8_t sats) noexcept {
-        pos_estimator_.correct_gps(lat, lon, alt_m, vel_n, vel_e, hdop, sats);
+    void correct_gps(double lat, double lon, float alt_m, float vel_n, float vel_e, float eph_m, uint8_t sats) noexcept {
+        pos_estimator_.correct_gps(lat, lon, alt_m, vel_n, vel_e, eph_m, sats);
+    }
+
+    void correct_gps_height(float alt_m, float vel_d, float epv_m) noexcept {
+        pos_estimator_.correct_gps_height(alt_m, vel_d, epv_m);
     }
 
     [[nodiscard]] const EkfState& state() const noexcept { return cached_state_; }

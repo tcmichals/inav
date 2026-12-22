@@ -41,6 +41,9 @@
 #include "pico2_dual_core.hpp"
 
 #include "icm42688p.hpp"
+#include "abstractx/abstractx.hpp"
+#include "hardware_simulator.hpp"
+#include <variant>
 #include "bmi088.hpp"
 #include "mpu6000.hpp"
 #include "bmp280.hpp"
@@ -341,7 +344,7 @@ void test_drivers_and_msp() {
     Tlp64 tlp{};
     tlp.wire.timestamp_ns = 2000000000ULL;
     
-    auto imu = drivers::imu::Icm42688P::parse_tlp(tlp);
+    auto imu = drivers::imu::Icm42688p::parse_tlp(tlp);
     assert(imu.timestamp_ns == 2000000000ULL);
 
     auto mpu_imu = drivers::imu::Mpu6000::parse_tlp(tlp);
@@ -406,7 +409,7 @@ void test_drivers_and_msp() {
     target::TargetAdapter<target::pico2::Pico2Target> dummy_plat{target::pico2::Pico2Target{}};
     flight::FlightEngine<
         target::TargetAdapter<target::pico2::Pico2Target>,
-        drivers::imu::Icm42688P,
+        drivers::imu::Icm42688p,
         drivers::baro::Dps310,
         drivers::gps::GpsDriver,
         4
@@ -674,7 +677,8 @@ void test_mahony_ahrs_and_pos_estimator() {
     assert(estimator.state().gps_healthy);
     assert(!estimator.state().gps_glitch_detected);
 
-    // Small valid GPS movement 10m North (approx 0.00009 deg lat)
+    // Small valid GPS movement 10m North (approx 0.00009 deg lat), 100 ms later: INAV's weights are per second
+    for (int i = 0; i < 100; ++i) estimator.predict_imu(flight::Axis3f{0.0f, 0.0f, 1.0f}, flight::InavImu{}, 0.001f);
     estimator.correct_gps(37.77499, -122.4194, 100.0f, 1.0f, 0.0f, 1.2f, 12);
     assert(estimator.state().pos_n_m > 0.0f);
 
@@ -805,7 +809,7 @@ void test_production_navigation_and_failsafe() {
     assert(nav.state().rth_phase == flight::RthPhase::HoverOverHome);
 
     // 3. Test 2-Stage Failsafe Engine
-    flight::FailsafeEngine failsafe{};
+    flight::FailsafeEngine failsafe{flight::FailsafeConfig{.procedure = flight::FailsafeProcedure::ReturnToHome}};
     failsafe.reset();
 
     flight::NavMode active_nav = flight::NavMode::Manual;
@@ -1367,7 +1371,7 @@ void test_sensor_alignment_calibration_pitot_battery() {
         // Test 4: Top-half parses TLP into standard ImuSample
         auto pop_res = sw_ring.pop();
         assert(pop_res.has_value());
-        auto sample = drivers::imu::Icm42688P::parse_tlp(*pop_res);
+        auto sample = drivers::imu::Icm42688p::parse_tlp(*pop_res);
         assert(std::abs(sample.accel_g[1] - 1.0f) < 0.01f);
         assert(std::abs(sample.gyro_deg_s[0] - 10.0f) < 0.1f);
     }
@@ -1418,8 +1422,10 @@ void test_decoupled_tlp_drivers_and_scheduler() {
     drivers::bus::TlpChannel channel{outbound_ring, inbound_ring};
     target::common::PcieTlpScheduler scheduler{outbound_ring, inbound_ring};
 
+    // The drivers' init sequences hold real waits (BMI088: 30 + 50 + 50 + 5 ms). A sleep now lasts
+    // its time and no longer ends at the next resume(), so the bound is 2000 pumps of 1 ms, not 50.
     auto pump = [&](auto& task) {
-        for (size_t i = 0; i < 50 && !task.done(); ++i) {
+        for (size_t i = 0; i < 2000 && !task.done(); ++i) {
             task.resume();
             scheduler.process_outbound_queue();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1442,15 +1448,34 @@ void test_decoupled_tlp_drivers_and_scheduler() {
         assert(scheduler.get_mock_reg(bar::ImuBase, 0x11u) == 0x01u);
     }
 
-    // 2. Test Top-Level ICM-42688-P Pure TLP Driver async_init()
+    // 2. The one ICM-42688-P driver ([SPEC-DRV-01]): on AbstractX's runtime and SPI bridge, against
+    //    the SITL simulator's chip model. The task is started once; step() does the rest.
     {
-        drivers::imu::Icm42688pTlpDriver imu_driver{channel, bar::ImuBase};
-        scheduler.set_mock_reg(bar::ImuBase, 0x75u, 0x47u); // WHO_AM_I
+        static SpscTlpRing<> bus_tx{};
+        static SpscTlpRing<> bus_rx{};
+        static coro::CoroutineIoEngine io{bus_tx, bus_rx};
+        sitl::HardwareSimulator sim{};
+        sim.use_chip_model(1u, 0u);
+        drivers::imu::Icm42688p imu_driver{io, drivers::imu::SpiDevice{1u, 0u}};
 
-        auto init_task = imu_driver.async_init();
-        pump(init_task);
-
+        static int outcome = -1;   // 0 = initialized, 1 = init failed, 2 = timed out
+        outcome = -1;
+        auto init_coro = [](drivers::imu::Icm42688p& drv) -> coro::Task<void> {
+            const auto r = co_await coro::with_timeout(drv.init_async(), hal::get_timer_driver(), 2'000'000u);
+            const auto* res = std::get_if<0>(&r);
+            outcome = (res == nullptr) ? 2 : (*res == drivers::imu::ImuInitResult::Ok ? 0 : 1);
+        };
+        auto init_task = init_coro(imu_driver);
+        (void)init_task.resume();   // starts the never-run task once
+        const uint64_t give_up_us = hal::get_timer_driver().get_time_us() + 5'000'000u;
+        while (outcome == -1 && hal::get_timer_driver().get_time_us() < give_up_us) {
+            sim.service_bus(bus_tx, bus_rx);
+            (void)io.poll_completions();
+            (void)abstractx::step();
+        }
+        assert(outcome == 0);
         assert(imu_driver.is_initialized());
+        assert(sim.chip_register_writes() == 19u);   // soft reset + the 18 configuration writes
     }
 
     // 3. Test Top-Level BMP280 Pure TLP Driver async_init()
@@ -1547,27 +1572,25 @@ void test_decoupled_tlp_drivers_and_scheduler() {
         scheduler.set_mock_reg(bar::BaroBase, 0xD0u, 0x58u); // BMP280 WHO_AM_I
         scheduler.set_mock_reg(bar::MagBase, 0x0Du, 0xFFu);  // QMC5883L WHO_AM_I
 
-        drivers::imu::Icm42688pTlpDriver imu{channel, bar::ImuBase};
         drivers::baro::Bmp280TlpDriver baro{channel, bar::BaroBase};
         drivers::mag::Qmc5883lTlpDriver mag{channel, bar::MagBase};
         drivers::pitot::Ms4525doTlpDriver pitot{channel, bar::PitotBase};
 
-        auto t1 = imu.async_init();
+        // The ICM-42688-P is no longer in this group: its one driver runs on AbstractX's runtime (case 2).
         auto t2 = baro.async_init();
         auto t3 = mag.async_init();
         auto t4 = pitot.async_init();
 
-        for (size_t i = 0; i < 50 && (!t1.done() || !t2.done() || !t3.done() || !t4.done()); ++i) {
-            t1.resume(); t2.resume(); t3.resume(); t4.resume();
+        for (size_t i = 0; i < 2000 && (!t2.done() || !t3.done() || !t4.done()); ++i) {
+            t2.resume(); t3.resume(); t4.resume();
             scheduler.process_outbound_queue();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
 
-        auto join_all = when_all(t1, t2, t3, t4);
+        auto join_all = when_all(t2, t3, t4);
         assert(join_all.await_ready());
 
-        // Proves that all 4 drivers initialized concurrently
-        assert(imu.is_initialized());
+        // Proves that the 3 drivers initialized concurrently
         assert(baro.is_initialized());
         assert(mag.is_initialized());
         assert(pitot.is_initialized());
@@ -1601,15 +1624,14 @@ void test_decoupled_tlp_drivers_and_scheduler() {
         using namespace drivers::imu;
 
         // Verify AutoDmaCapableImu concept across all supported IMU drivers
-        static_assert(AutoDmaCapableImu<Icm42688P>);
+        static_assert(AutoDmaCapableImu<Icm42688p>);
         static_assert(AutoDmaCapableImu<Mpu6000>);
         static_assert(AutoDmaCapableImu<Bmi088>);
-        static_assert(AutoDmaCapableImu<Icm42688pTlpDriver>);
         static_assert(AutoDmaCapableImu<Mpu6000TlpDriver>);
         static_assert(AutoDmaCapableImu<Bmi088TlpDriver>);
 
         // 1. ICM-42688-P Auto-DMA Configuration & Setup TLP
-        auto icm_cfg = make_imu_auto_dma_cfg<Icm42688P>(29u, 24u, 1u, 0u);
+        auto icm_cfg = make_imu_auto_dma_cfg<Icm42688p>(29u, 24u, 1u, 0u);
         assert(icm_cfg.channel_id == 0u);
         assert(icm_cfg.trigger_pin == 29u);
         assert(icm_cfg.trigger_rising == true);
@@ -1620,7 +1642,7 @@ void test_decoupled_tlp_drivers_and_scheduler() {
         assert(icm_cfg.rx_len == 14u);
         assert(icm_cfg.tlp_tag == 1u);
 
-        Tlp64 icm_setup_tlp = make_imu_auto_dma_setup_tlp<Icm42688P>(29u, 1u, 0u, 42u);
+        Tlp64 icm_setup_tlp = make_imu_auto_dma_setup_tlp<Icm42688p>(29u, 1u, 0u, 42u);
         assert(icm_setup_tlp.wire.type == ASP_TLP_TYPE_DMA_CFG);
         assert(icm_setup_tlp.wire.tag == 42u);
         auto* setup_payload = reinterpret_cast<const asp_tlp_auto_dma_cfg_t*>(icm_setup_tlp.wire.payload);
@@ -1667,7 +1689,7 @@ void test_decoupled_tlp_drivers_and_scheduler() {
         icm_raw_burst[12] = 0x00; icm_raw_burst[13] = 0x00; // Z = 0
 
         Tlp64 icm_stream_tlp = make_auto_dma_stream_tlp(Channel::Telemetry, bar::ImuBase, icm_raw_burst, 555666777ULL, 1u);
-        auto icm_sample = Icm42688P::parse_tlp(icm_stream_tlp);
+        auto icm_sample = Icm42688p::parse_tlp(icm_stream_tlp);
         assert(icm_sample.timestamp_ns == 555666777ULL);
         assert(std::abs(icm_sample.accel_g[1] - 1.0f) < 0.001f);
         assert(std::abs(icm_sample.gyro_deg_s[0] - 10.0f) < 0.05f);
@@ -1716,7 +1738,7 @@ void test_decoupled_tlp_drivers_and_scheduler() {
         assert(opt_stream_tlp.has_value());
         assert(opt_stream_tlp->wire.type == ASP_TLP_TYPE_DMA_STREAM);
         assert(opt_stream_tlp->tag() == 1u);
-        auto streamed_sample = Icm42688P::parse_tlp(*opt_stream_tlp);
+        auto streamed_sample = Icm42688p::parse_tlp(*opt_stream_tlp);
         assert(streamed_sample.timestamp_ns == 888999000ULL);
         assert(std::abs(streamed_sample.accel_g[1] - 1.0f) < 0.001f);
     }

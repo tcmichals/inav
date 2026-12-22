@@ -84,6 +84,36 @@ public:
         return live_state_.rc_channels;
     }
 
+    // RC channels with their receive age. The server has no clock: the caller passes its own
+    // monotonic time, and a frame is dated at the first call that sees it (so the age is exact to
+    // one call interval). Without any frame yet, received is false and age_ns is the maximum.
+    struct RcInput {
+        std::array<uint16_t, 16> channels{};
+        uint64_t age_ns{UINT64_MAX};
+        bool received{false};
+
+        // False when no frame came, or the last one is older than max_age_ns: RC is lost.
+        [[nodiscard]] constexpr bool fresh(uint64_t max_age_ns) const noexcept {
+            return received && age_ns <= max_age_ns;
+        }
+    };
+
+    [[nodiscard]] RcInput rc_input(uint64_t now_ns) noexcept {
+        SpinLockGuard guard(lock_);
+        RcInput in{};
+        in.channels = live_state_.rc_channels;
+        if (rc_frames_ != rc_frames_dated_) {
+            rc_frames_dated_ = rc_frames_;
+            rc_last_ns_ = now_ns;
+            rc_received_ = true;
+        }
+        in.received = rc_received_;
+        if (rc_received_) {
+            in.age_ns = (now_ns >= rc_last_ns_) ? (now_ns - rc_last_ns_) : 0u;
+        }
+        return in;
+    }
+
     // Read full live state snapshot
     [[nodiscard]] MspLiveState live_state() const noexcept {
         SpinLockGuard guard(const_cast<SpinLock&>(lock_));
@@ -98,6 +128,10 @@ private:
     MspLiveState live_state_;
     SpinLock lock_;
     uint16_t port_;
+    uint32_t rc_frames_{0};          // accepted MSP_SET_RAW_RC frames (under lock_)
+    uint32_t rc_frames_dated_{0};    // the count rc_last_ns_ belongs to
+    uint64_t rc_last_ns_{0};
+    bool rc_received_{false};
 
     void on_bytes_received(std::span<const uint8_t> data) noexcept {
         parser_.feed(data);
@@ -110,6 +144,9 @@ private:
             {
                 SpinLockGuard guard(lock_);
                 handled = MspEngine::process_command(cmd, parsed->payload_span(), response, live_state_);
+                if (handled && cmd == Cmd::SetRawRc) {
+                    ++rc_frames_;
+                }
             }
 
             if (handled) {

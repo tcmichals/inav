@@ -12,7 +12,8 @@
  *
  * Features:
  * 1. Stage 1 Guard Timer (e.g. 1.0s RC link loss) -> Locks level attitude.
- * 2. Stage 2 Activation (e.g. 3.0s RC link loss) -> Triggers RTH, Emergency Land, or Disarm.
+ * 2. Stage 2 Activation (e.g. 3.0s RC link loss) -> Lands (default) or returns home (config).
+ *    With the throttle low for some time before the loss it disarms at the end of stage 1 instead.
  * 3. Intelligent GPS Fallback (If GPS fix is lost, falls back to Emergency Land).
  * 4. Ground Touchdown Disarm Guard.
  *
@@ -37,7 +38,15 @@ enum class FailsafeState : uint8_t {
     Stage2Disarmed   // Emergency disarmed
 };
 
+// What stage 2 does. Land is INAV's default (failsafe_procedure).
+enum class FailsafeProcedure : uint8_t { Land = 0, ReturnToHome };
+
 struct FailsafeConfig {
+    FailsafeProcedure procedure{FailsafeProcedure::Land};
+    uint64_t off_delay_ns{20000000000ULL};   // INAV failsafe_off_delay: disarm this long after stage 2 began, 0 = never
+    // The vehicle disarms on RC loss when the throttle was low for this long before it
+    // (INAV failsafe_throttle_low_delay, which is off by default there). 0 = off.
+    uint64_t throttle_low_delay_ns{5000000000ULL};
     uint64_t stage1_delay_ns{1000000000ULL}; // 1.0s guard interval
     uint64_t stage2_delay_ns{3000000000ULL}; // 3.0s RTH activation threshold
     float min_rth_distance_m{5.0f};          // If closer than 5m to home, land directly
@@ -54,6 +63,7 @@ public:
     void reset() noexcept {
         state_ = FailsafeState::Idle;
         last_valid_rc_ns_ = 0;
+        nav_mode_saved_ = false;
     }
 
     // -------------------------------------------------------------------------
@@ -64,11 +74,18 @@ public:
         bool gps_healthy,
         float distance_to_home_m,
         uint64_t timestamp_ns, 
-        NavMode& active_nav_mode) noexcept {
+        NavMode& active_nav_mode,
+        bool throttle_was_low = false) noexcept {   // for throttle_low_delay_ns before the loss
 
         if (rc_connected) {
             last_valid_rc_ns_ = timestamp_ns;
             state_ = FailsafeState::Idle;
+            // Stage 2 changed the caller's nav mode: give back the mode it had before, so the
+            // vehicle does not stay in RTH or EmergencyLand after the link is back.
+            if (nav_mode_saved_) {
+                active_nav_mode = saved_nav_mode_;
+                nav_mode_saved_ = false;
+            }
             return state_;
         }
 
@@ -79,13 +96,26 @@ public:
 
         const uint64_t elapsed_ns = timestamp_ns - last_valid_rc_ns_;
 
+        if (state_ == FailsafeState::Stage2Disarmed ||
+            (throttle_was_low && elapsed_ns >= config_.stage1_delay_ns) ||
+            (config_.off_delay_ns != 0u && elapsed_ns >= config_.stage2_delay_ns + config_.off_delay_ns &&
+             state_ == FailsafeState::Stage2Land)) {
+            state_ = FailsafeState::Stage2Disarmed;   // until RC is back
+            return state_;
+        }
+
         if (elapsed_ns >= config_.stage2_delay_ns) {
+            if (!nav_mode_saved_) {
+                saved_nav_mode_ = active_nav_mode;
+                nav_mode_saved_ = true;
+            }
             // Stage 2 Decision Logic
-            if (gps_healthy && distance_to_home_m > config_.min_rth_distance_m) {
+            if (config_.procedure == FailsafeProcedure::ReturnToHome &&
+                gps_healthy && distance_to_home_m > config_.min_rth_distance_m) {
                 state_ = FailsafeState::Stage2Rth;
                 active_nav_mode = NavMode::ReturnToHome;
             } else {
-                // GPS unavailable or already at home -> Emergency Land
+                // Procedure Land, GPS unavailable or already at home -> land here
                 state_ = FailsafeState::Stage2Land;
                 active_nav_mode = NavMode::EmergencyLand;
             }
@@ -99,12 +129,15 @@ public:
         return state_;
     }
 
+    [[nodiscard]] constexpr const Config& config() const noexcept { return config_; }
     [[nodiscard]] constexpr FailsafeState state() const noexcept { return state_; }
 
 private:
     Config config_{};
     uint64_t last_valid_rc_ns_{0};
     FailsafeState state_{FailsafeState::Idle};
+    NavMode saved_nav_mode_{NavMode::Manual};   // the caller's mode when stage 2 began
+    bool nav_mode_saved_{false};
 };
 
 } // namespace abstractx::flight

@@ -14,97 +14,65 @@
  *   - GND     (Pin 38) -> GND
  *
  * Diagnostic Output:
- *   - USB Serial CDC (115200 baud, /dev/ttyACM0)
+ *   - the stdio UART of AbstractX's Pico target: UART1, TX GP8 (pin 11), RX GP9 (pin 12), 115200 8N1
  */
 
 #include "pico/stdlib.h"
-#include "hardware/spi.h"
-#include "hardware/gpio.h"
-#include "hardware/timer.h"
-#include "bus_concepts.hpp"
+#include "pico2_abstractx.hpp"
 #include "icm42688p.hpp"
-#include "tlp_ring.hpp"
+#include "config_registry.hpp"
 #include <cstdio>
 #include <cmath>
+#include <variant>
 
 using namespace abstractx;
+using drivers::imu::Icm42688p;
 
-static SpscTlpRing<64u> g_imu_test_ring;
+namespace {
 
-int main() {
-    // 1. Initialise USB Serial CDC
-    stdio_init_all();
-    
-    // Wait for USB serial connection (or continue after 3s)
-    for (int i = 0; i < 30; ++i) {
-        ::sleep_ms(100);
-    }
+constexpr uint32_t kImuTimeoutUs = 500'000u;   // a missing chip or a dead bus ends the wait
 
-    printf("\n============================================================\n");
-    printf(" INAV-ABSTRACTX: RP2350 PICO 2 W / ICM-42688-P BENCH TEST\n");
-    printf("============================================================\n");
+void halt(const char* why) {
+    printf("%s\n", why);
+    while (true) { ::sleep_ms(1000); }
+}
 
-    // 2. Configure Hardware SPI1 Pins
-    drivers::bus::SpiPinConfig spi_cfg{};
-    spi_cfg.sck_pin  = 10u;
-    spi_cfg.mosi_pin = 11u;
-    spi_cfg.miso_pin = 12u;
-    spi_cfg.cs_pin   = 13u;
-    spi_cfg.drdy_pin = 14u;
-    spi_cfg.baud_hz  = 24000000u; // 24 MHz SPI
+// The bench run, a task on AbstractX's runtime: INAV's one ICM-42688-P driver on the SPI bridge,
+// then the DRDY stream (one DMA_STREAM TLP per INT1 edge).
+coro::Task<void> bench_task(const SensorConfig& sc) {
+    const target::common::ImuBoard board = target::common::imu_board(sc);
+    Icm42688p imu_driver{target::pico2::g_io, board.dev, target::common::imu_config(sc)};
 
-    drivers::bus::Pico2SpiBus imu_bus{spi_cfg};
-    if (!imu_bus.init()) {
-        printf("[ERROR] Failed to initialise SPI1 hardware bus!\n");
-        while (true) { ::sleep_ms(500); }
-    }
-    printf("[PASS] SPI1 Initialised at 24 MHz (SCK=GP10, MOSI=GP11, MISO=GP12, CS=GP13)\n");
-
-    // 3. Construct ICM-42688-P Driver
-    drivers::imu::ImuConfig imu_cfg{};
-    imu_cfg.odr_hz          = 1000u; // 1 kHz ODR
-    imu_cfg.accel_range_g   = 16.0f;
-    imu_cfg.gyro_range_dps  = 2000.0f;
-    imu_cfg.enable_drdy_int = true;
-
-    drivers::imu::Icm42688PDriver<drivers::bus::Pico2SpiBus> imu_driver{imu_bus, imu_cfg};
-
-    // 4. Run Asynchronous Initialisation (WHO_AM_I, Soft Reset, AAF Filters)
+    // Asynchronous initialisation (WHO_AM_I, soft reset, AAF filters), bounded by a timeout
     printf("[INFO] Probing ICM-42688-P WHO_AM_I register (0x75)...\n");
-    auto init_task = imu_driver.async_init();
-    while (!init_task.done()) {
-        init_task.resume();
-        ::sleep_ms(1);
-    }
-
-    if (!imu_driver.is_initialized()) {
-        printf("[FAIL] ICM-42688-P Initialisation failed! Check wiring & 3.3V power.\n");
-        while (true) { ::sleep_ms(1000); }
+    const auto init = co_await coro::with_timeout(imu_driver.init_async(), abstractx::hal::get_timer_driver(), kImuTimeoutUs);
+    const auto* init_result = std::get_if<0>(&init);
+    if (init_result == nullptr || *init_result != drivers::imu::ImuInitResult::Ok) {
+        printf("[FAIL] ICM-42688-P Initialisation failed (%s)! Check wiring & 3.3V power.\n",
+               init_result == nullptr ? "no answer" : "wrong WHO_AM_I or bus error");
+        co_return;
     }
     printf("[PASS] ICM-42688-P Detected & Initialised (WHO_AM_I = 0x47, AAF Filters Active)\n");
 
-    // 5. Launch Coroutine Sample Loop
-    auto sample_loop_task = imu_driver.sample_loop(g_imu_test_ring);
-
-    // 6. Zero-Motion Gyro Calibration (1000 samples)
-    printf("[INFO] Quadcopter must remain stationary. Calibrating gyro bias (1000 samples)...\n");
-    float bias_x = 0.0f, bias_y = 0.0f, bias_z = 0.0f;
-    uint32_t calib_samples = 0u;
-
-    while (calib_samples < 1000u) {
-        sample_loop_task.resume();
-
-        auto opt_tlp = g_imu_test_ring.pop();
-        if (opt_tlp.has_value()) {
-            auto sample = drivers::imu::Icm42688PDriver<drivers::bus::Pico2SpiBus>::parse_tlp(*opt_tlp);
-            bias_x += sample.gyro_deg_s[0];
-            bias_y += sample.gyro_deg_s[1];
-            bias_z += sample.gyro_deg_s[2];
-            calib_samples++;
-        }
-        ::sleep_us(500);
+    const auto armed = co_await coro::with_timeout(imu_driver.arm_drdy_stream(board.drdy), abstractx::hal::get_timer_driver(),
+                                                   kImuTimeoutUs);
+    const auto* armed_ok = std::get_if<0>(&armed);
+    if (armed_ok == nullptr || !*armed_ok) {
+        printf("[FAIL] DRDY stream not armed (auto channel %u, GP%u)\n", board.drdy.auto_channel,
+               board.drdy.trigger_pin);
+        co_return;
     }
 
+    // Zero-motion gyro calibration (1000 samples)
+    printf("[INFO] Quadcopter must remain stationary. Calibrating gyro bias (1000 samples)...\n");
+    float bias_x = 0.0f, bias_y = 0.0f, bias_z = 0.0f;
+    for (uint32_t n = 0u; n < 1000u; ++n) {
+        const Tlp64 tlp = co_await target::pico2::g_io.async_await_stream(Channel::Telemetry);
+        const auto sample = Icm42688p::parse_sample(tlp);
+        bias_x += sample.gyro_deg_s[0];
+        bias_y += sample.gyro_deg_s[1];
+        bias_z += sample.gyro_deg_s[2];
+    }
     bias_x /= 1000.0f;
     bias_y /= 1000.0f;
     bias_z /= 1000.0f;
@@ -115,42 +83,60 @@ int main() {
     printf(" Timestamp (ms) | Temp (C) | Accel X, Y, Z (g)        | Gyro X, Y, Z (deg/s)\n");
     printf("------------------------------------------------------------\n");
 
-    // 7. Continuous Streaming Loop
+    // Continuous streaming: one line every 50 samples, so the console is not flooded
     uint32_t sample_count = 0u;
-    uint64_t last_report_us = time_us_64();
-    uint32_t rate_counter = 0u;
-
     while (true) {
-        sample_loop_task.resume();
-
-        auto opt_tlp = g_imu_test_ring.pop();
-        if (opt_tlp.has_value()) {
-            auto sample = drivers::imu::Icm42688PDriver<drivers::bus::Pico2SpiBus>::parse_tlp(*opt_tlp);
-            rate_counter++;
-            sample_count++;
-
-            // Print at 20 Hz to avoid flooding USB CDC buffer
-            if (sample_count % 50 == 0) {
-                uint32_t ms = static_cast<uint32_t>(sample.timestamp_ns / 1000000ULL);
-                printf("[%8lu ms] | %+5.1f C  | %+6.3f, %+6.3f, %+6.3f g | %+7.2f, %+7.2f, %+7.2f dps\n",
-                       ms,
-                       sample.temperature_c,
-                       sample.accel_g[0], sample.accel_g[1], sample.accel_g[2],
-                       sample.gyro_deg_s[0] - bias_x,
-                       sample.gyro_deg_s[1] - bias_y,
-                       sample.gyro_deg_s[2] - bias_z);
-            }
+        const Tlp64 tlp = co_await target::pico2::g_io.async_await_stream(Channel::Telemetry);
+        const auto sample = Icm42688p::parse_sample(tlp);
+        sample_count++;
+        if (sample_count % 50u == 0u) {
+            const uint32_t ms = static_cast<uint32_t>(sample.timestamp_ns / 1000000ULL);
+            printf("[%8lu ms] | %+5.1f C  | %+6.3f, %+6.3f, %+6.3f g | %+7.2f, %+7.2f, %+7.2f dps\n",
+                   static_cast<unsigned long>(ms),
+                   static_cast<double>(sample.temperature_c),
+                   static_cast<double>(sample.accel_g[0]), static_cast<double>(sample.accel_g[1]),
+                   static_cast<double>(sample.accel_g[2]),
+                   static_cast<double>(sample.gyro_deg_s[0] - bias_x),
+                   static_cast<double>(sample.gyro_deg_s[1] - bias_y),
+                   static_cast<double>(sample.gyro_deg_s[2] - bias_z));
         }
+    }
+}
 
-        uint64_t now_us = time_us_64();
-        if (now_us - last_report_us >= 1000000u) {
-            // Rate metrics can be printed here if needed
-            rate_counter = 0u;
-            last_report_us = now_us;
-        }
+} // namespace
 
-        ::sleep_us(250);
+int main() {
+    // 1. Console
+    stdio_init_all();
+
+    // Wait for the serial connection (continue after 3 s)
+    for (int i = 0; i < 30; ++i) {
+        ::sleep_ms(100);
     }
 
-    return 0;
+    printf("\n============================================================\n");
+    printf(" INAV-ABSTRACTX: RP2350 PICO 2 W / ICM-42688-P BENCH TEST\n");
+    printf("============================================================\n");
+
+    // 2. Board wiring from the run-time configuration (defaults: SPI1 on GP10/11/12, CS GP13,
+    //    INT1 on GP14, 24 MHz). The bench runs the chip at 1 kHz.
+    static SensorConfig sc = ConfigRegistry::get().sensor;
+    sc.imu_odr_hz = 1000u;
+    sc.imu_accel_range_g = 16u;
+    sc.imu_gyro_range_dps = 2000u;
+    sc.imu_enable_drdy = true;
+
+    // 3. AbstractX: SPI1 with DMA, the DRDY interrupt and the IMU's auto channel
+    if (!target::pico2::start_abstractx(sc)) {
+        halt("[ERROR] Failed to start AbstractX's IoProcessor (SPI pins must be GP10/11/12/13)!");
+    }
+    printf("[PASS] SPI1 at %lu Hz (SCK=GP%u, MOSI=GP%u, MISO=GP%u, CS=GP%u), DRDY on GP%u\n",
+           static_cast<unsigned long>(sc.imu_spi.baud_hz), sc.imu_spi.sck_pin, sc.imu_spi.mosi_pin,
+           sc.imu_spi.miso_pin, sc.imu_spi.cs_pin, sc.imu_spi.drdy_pin);
+
+    // 4. One task, spawned once; the host loop steps the runtime
+    if (!abstractx::spawn(bench_task(sc), "imu-bench")) {
+        halt("[ERROR] Failed to spawn the bench task!");
+    }
+    target::pico2::run_host();
 }

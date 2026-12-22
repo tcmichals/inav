@@ -126,7 +126,7 @@ Problems found go in [`ENGINEERING_LOG.md`](ENGINEERING_LOG.md).
 
 ## 5. Open
 
-* Lockstep needs a correct runtime: INAV's `coroutine_task.hpp` awaiters (`ImuSampleAwaiter`, `YieldTick`) suspend without arranging a wake, and `sitl_main.cpp` calls `.resume()` on the outer task every 1 ms, undefined behaviour while it awaits a child. The loop also uses a `% 5` prescaler and still runs a barometer task. Proposed: move to AbstractX's runtime ([§4] step 5) before lockstep, not after.
+* Lockstep needs a correct runtime. Done for SITL (2026-12-22): `sitl_main.cpp` runs on AbstractX's runtime (tasks spawned once, `posix_host::run()` steps it, nothing calls `.resume()`), the IMU is INAV's one `Icm42688p` driver against the simulator's chip model, the barometer task is gone. Still open: the `% 5` GPS prescaler, and INAV's `coroutine_task.hpp` still serves the other chip drivers ([§4] step 5 is not finished).
 * What happens to `src/target/sitl/hardware_simulator.hpp` once the plugin has the physics.
 * GPS sentences and rate (GGA and RMC at 5 or 10 Hz proposed).
 * Idea, not a requirement yet: a flight trainer (phone sticks into Studio, beginner rates and angle mode, instructor takeover, lessons as scenario scripts, replay).

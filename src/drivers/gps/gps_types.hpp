@@ -5,7 +5,7 @@
  * `tcmichals/inav` - Portable GPS Sample & Data Structures
  *
  * Zero-allocation POD structs for 3D GNSS position, velocity, and satellite status.
- * Matches iNav 7.x and Betaflight 4.x GPS parameter standards.
+ * Units and limits as INAV's gpsSolutionData_t (io/gps.h).
  */
 
 #ifndef GPS_TYPES_HPP
@@ -37,6 +37,8 @@ struct alignas(8) GpsSample {
     int16_t  vel_d_cms{0};             // Velocity Down in cm/s
     uint16_t ground_course_decideg{0}; // Ground course / heading in 0.1 deg (0..3599)
     uint16_t hdop_centi{9900};         // Horizontal Dilution of Precision in 0.01 units (e.g. 150 = 1.50)
+    uint16_t eph_cm{9999};             // Horizontal accuracy (1 sigma) in cm; 9999 = not reported
+    uint16_t epv_cm{9999};             // Vertical accuracy (1 sigma) in cm; 9999 = not reported
     uint8_t  num_sats{0};              // Number of satellites used in navigation solution
     GpsFixType fix_type{GpsFixType::NoFix}; // Fix quality status
     bool     valid{false};             // Data validity flag

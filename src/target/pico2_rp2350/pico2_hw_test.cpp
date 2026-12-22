@@ -41,7 +41,7 @@ public:
         // 1. Benchmark PIO2 Auto-SPI IMU Reading at 8 kHz (125 us)
         Tlp64 imu_tlp{};
         imu_tlp.wire.timestamp_ns = Pico2Target::get_hardware_timestamp_ns();
-        auto imu = drivers::imu::Icm42688P::parse_tlp(imu_tlp);
+        auto imu = drivers::imu::Icm42688p::parse_tlp(imu_tlp);
 
         if (imu.timestamp_ns > 0) {
             res.imu_spi_ok = true;

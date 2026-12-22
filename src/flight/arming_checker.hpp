@@ -8,6 +8,7 @@
 #ifndef ARMING_CHECKER_HPP
 #define ARMING_CHECKER_HPP
 
+#include <cmath>
 #include <cstdint>
 
 namespace abstractx::flight {
@@ -54,6 +55,56 @@ public:
 
         return flags;
     }
+};
+
+// Arm switch state. A high switch alone never arms:
+//   - the switch must have been seen low while disarmed, then go high (a transition, so a switch
+//     that is high at power-up, or still high after a disarm, does nothing)
+//   - at that transition the RC must be fresh and prevent_flags (evaluate_arming_flags) must be 0;
+//     a refused transition is used up: the switch has to go low and high again
+//   - with stale RC nothing arms, and an armed vehicle stays armed (ending the flight then is the
+//     failsafe's decision, through disarm())
+//   - a low switch with fresh RC disarms
+class ArmSwitch {
+public:
+    static constexpr uint16_t kSwitchOnUs = 1700;
+
+    constexpr ArmSwitch() noexcept = default;
+
+    [[nodiscard]] constexpr bool update(uint16_t switch_us, bool rc_fresh, uint32_t prevent_flags) noexcept {
+        const bool switch_on = switch_us > kSwitchOnUs;
+        if (!rc_fresh) {
+            if (!armed_) seen_low_ = false;
+            return armed_;
+        }
+        if (armed_) {
+            if (!switch_on) {
+                armed_ = false;
+                seen_low_ = true;
+            }
+            return armed_;
+        }
+        if (!switch_on) {
+            seen_low_ = true;
+            return false;
+        }
+        if (seen_low_) {
+            seen_low_ = false;
+            armed_ = (prevent_flags == 0u);
+        }
+        return armed_;
+    }
+
+    constexpr void disarm() noexcept {
+        armed_ = false;
+        seen_low_ = false;
+    }
+
+    [[nodiscard]] constexpr bool armed() const noexcept { return armed_; }
+
+private:
+    bool armed_{false};
+    bool seen_low_{false};
 };
 
 } // namespace abstractx::flight

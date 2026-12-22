@@ -87,6 +87,12 @@ enum class Cmd : uint16_t {
 // Live Flight State — passed by reference to MspEngine so responses
 // contain real data, not hardcoded zeros. Populated by the flight loop.
 // ---------------------------------------------------------------------------
+// MSP_SET_RAW_RC input limits (microseconds)
+inline constexpr uint16_t kRcPulseMinUs = 750;    // below or above the pulse limits: frame refused
+inline constexpr uint16_t kRcPulseMaxUs = 2250;
+inline constexpr uint16_t kRcRangeMinUs = 1000;   // accepted values are limited to this range
+inline constexpr uint16_t kRcRangeMaxUs = 2000;
+
 struct MspLiveState {
     // IMU (raw sensor units)
     int16_t accel_x{0}, accel_y{0}, accel_z{512}; // 512 = 1G

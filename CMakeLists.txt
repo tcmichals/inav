@@ -35,6 +35,11 @@ else()
     add_compile_options($<$<CONFIG:Release>:-O3> $<$<CONFIG:Release>:-DNDEBUG>)
 endif()
 
+# INAV's old coroutine engine (src/abstractx_engine/coroutine_task.hpp) still serves the chip drivers
+# that have not moved to AbstractX's runtime ([SPEC-DRV-01]). It names its task abstractx::Task, so
+# AbstractX must not export coro::Task under that name. Remove this line with the old engine.
+add_compile_definitions(ABSTRACTX_NO_TASK_ALIASES=1)
+
 # AbstractX location: always passed in (the tcmichals/flight workspace does). INAV keeps no copy of
 # AbstractX and never guesses where one is.
 set(ABSTRACTX_PATH "" CACHE PATH "Path to AbstractX repository")
@@ -73,9 +78,13 @@ include_directories(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/target/sitl"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/target/pico2_rp2350"
     "${ABSTRACTX_PATH}/include"
-    "${ABSTRACTX_PATH}/targets/linux/include"
     "${ABSTRACTX_PATH}/third_party/etl/include"
 )
+# AbstractX's Linux target headers, on host builds only: the Pico build takes hal/ports.hpp and the
+# rest from AbstractX's Pico target, and a Linux header of the same name must not hide it.
+if(NOT (PICO_BOARD OR BUILD_PICO2))
+    include_directories("${ABSTRACTX_PATH}/targets/linux/include")
+endif()
 
 
 # Common source files (portable — no platform I/O)
@@ -92,12 +101,22 @@ set(COMMON_SOURCES
 if(PICO_BOARD OR BUILD_PICO2)
     message(STATUS "Configuring bare-metal firmware for board: ${PICO_BOARD}")
 
+    # AbstractX's runtime and its Pico 2 W target (timer, SPI1 with DMA, GPIO interrupts, IoEngine).
+    # Wi-Fi stays with INAV's own main() on Core 0, so AbstractX does not wrap main() or start CYW43.
+    if(NOT TARGET abstractx_core)
+        set(ABSTRACTX_TARGET "pico2w" CACHE STRING "AbstractX target")
+        set(ABSTRACTX_PICO_WIFI OFF CACHE BOOL "AbstractX runs no Wi-Fi: INAV's Core 0 does")
+        add_subdirectory(${ABSTRACTX_PATH} ${CMAKE_BINARY_DIR}/abstractx EXCLUDE_FROM_ALL)
+    endif()
+
     add_executable(inav_abstractx_pico2w
         src/target/pico2_rp2350/pico2_main.cpp
         ${COMMON_SOURCES}
     )
 
     target_link_libraries(inav_abstractx_pico2w PRIVATE
+        abstractx_core
+        abstractx_target_pico2w
         pico_stdlib
         pico_multicore
         pico_cyw43_arch_lwip_poll
@@ -118,6 +137,8 @@ if(PICO_BOARD OR BUILD_PICO2)
     )
 
     target_link_libraries(inav_pico2_imu_test PRIVATE
+        abstractx_core
+        abstractx_target_pico2w
         pico_stdlib
         hardware_spi
         hardware_i2c
@@ -251,6 +272,30 @@ else()
     add_test(NAME TlpWireFormatTest COMMAND tlp_wire_format_test)
 
     # @impl [SPEC-DRV-01] docs/HARDWARE_DRIVERS.md: the one ICM-42688-P driver on AbstractX's bus.
+    # NaN must not reach the motors or survive a PID reset
+    add_executable(nan_safety_test test/test_nan_safety.cpp)
+    add_test(NAME NanSafetyTest COMMAND nan_safety_test)
+
+    # Arming (switch transition, low throttle), stale RC, failsafe, MSP_SET_RAW_RC limits
+    add_executable(arming_failsafe_test test/test_arming_failsafe.cpp ${COMMON_SOURCES})
+    add_test(NAME ArmingFailsafeTest COMMAND arming_failsafe_test)
+
+    # Position estimator signs and GPS re-acceptance, FlightEngine GPS/dt/angle loop, SITL packets
+    add_executable(estimator_engine_test test/test_estimator_engine.cpp ${COMMON_SOURCES})
+    add_test(NAME EstimatorEngineTest COMMAND estimator_engine_test)
+
+    # @impl [SPEC-DRV-02] docs/HARDWARE_DRIVERS.md: the u-blox driver on AbstractX's UART
+    add_executable(ublox_gps_test test/test_ublox_gps.cpp)
+    add_test(NAME UbloxGpsTest COMMAND ublox_gps_test)
+
+    # PID output scaling, I-term rotation, PT2/PT3 cutoff: values worked out by hand
+    add_executable(pid_scaling_test test/test_pid_scaling.cpp)
+    add_test(NAME PidScalingTest COMMAND pid_scaling_test)
+
+    # The local coroutine engine: frame pool, timers and child awaits
+    add_executable(coroutine_engine_test test/test_coroutine_engine.cpp)
+    add_test(NAME CoroutineEngineTest COMMAND coroutine_engine_test)
+
     add_executable(icm42688p_test test/test_icm42688p.cpp)
     add_test(NAME Icm42688pTest COMMAND icm42688p_test)
 

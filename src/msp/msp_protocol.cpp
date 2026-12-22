@@ -18,6 +18,8 @@
 #include "msp_protocol.hpp"
 #include "config_registry.hpp"
 #include "ez_tune.hpp"
+#include <algorithm>
+#include <array>
 
 
 namespace abstractx::msp {
@@ -151,11 +153,21 @@ bool MspEngine::process_command(Cmd cmd,
 
         case Cmd::SetRawRc:
             if (rx_payload.size() >= 16) {
-                // Parse 16-bit PWM channel overrides
-                for (size_t i = 0; i < rx_payload.size() / 2 && i < 16; ++i) {
-                    uint16_t pwm = static_cast<uint16_t>(rx_payload[i * 2] | (rx_payload[i * 2 + 1] << 8));
+                // A frame with any channel outside the valid pulse range is refused whole and
+                // changes nothing (750..2250 us: PWM_PULSE_MIN / PWM_PULSE_MAX in Betaflight's
+                // rx/rx.h at d593400a0). Accepted channels are limited to 1000..2000 us.
+                const size_t count = std::min<size_t>(rx_payload.size() / 2, 16);
+                std::array<uint16_t, 16> pwm{};
+                for (size_t i = 0; i < count; ++i) {
+                    pwm[i] = static_cast<uint16_t>(rx_payload[i * 2] | (rx_payload[i * 2 + 1] << 8));
+                    if (pwm[i] < kRcPulseMinUs || pwm[i] > kRcPulseMaxUs) {
+                        return false;
+                    }
+                }
+                for (size_t i = 0; i < count; ++i) {
                     // Update global live RC channel overrides
-                    const_cast<MspLiveState&>(live).rc_channels[i] = pwm;
+                    const_cast<MspLiveState&>(live).rc_channels[i] =
+                        std::clamp(pwm[i], kRcRangeMinUs, kRcRangeMaxUs);
                 }
                 return true;
             }

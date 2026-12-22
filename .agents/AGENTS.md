@@ -52,9 +52,10 @@
      * **Multi-Producer (N Producers : 1 Consumer)**: Name explicitly as `MpscEventQueue` (`MpscTlpRing`) using atomic ticket reservation, interrupt locks, or hardware spinlocks (`push_from_isr`).
      * **Array of Dedicated Channels**: Name as `TlpChannelMultiplexer` or `SpscChannelArray<N>` where each producer has a private index `[0..N-1]` drained round-robin by the consumer with zero contention.
 6. **AbstractX Single-Source-of-Truth Mandate (Zero Code Duplication)**:
-   - Never duplicate platform abstractions, reactor event loops, hardware abstraction layers (HAL), inter-core bridges, socket transports, or low-level peripheral drivers inside `tcmichals/inav`.
+   - Never duplicate platform abstractions, reactor event loops, hardware abstraction layers (HAL), inter-core bridges, socket transports, or low-level bus drivers (SPI, I2C, UART, GPIO, DMA, timers) inside `tcmichals/inav`.
+   - **Chip drivers belong here, in inav**: `[SPEC-DRV-01]` in [`docs/HARDWARE_DRIVERS.md`](../docs/HARDWARE_DRIVERS.md). AbstractX's `applib/` chip drivers are prototypes: never use them here. Who owns what: `[SPEC-FLIGHT-05]` (`tcmichals/flight`).
    - All such platform primitives belong exclusively in `AbstractX` (provided by the `tcmichals/flight` workspace; no copy or submodule here).
-   - If an architectural component, transport awaiter, bridge protocol, or driver capability is needed by INAV, it must be implemented or extended directly in `AbstractX` and consumed by INAV via header/library inclusion. INAV's scope is strictly flight control dynamics, navigation state machines, filtering mathematics, failsafe, and avionics safety.
+   - If an architectural component, transport awaiter, bridge protocol, or driver capability is needed by INAV, it must be implemented or extended directly in `AbstractX` and consumed by INAV via header/library inclusion. INAV's scope is strictly chip drivers, flight control dynamics, navigation state machines, filtering mathematics, failsafe, and avionics safety.
 
 
 ## Testing & Quality Assurance Rules

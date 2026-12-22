@@ -50,10 +50,11 @@ struct EstimatorState {
     // Health & Validation Status
     bool is_healthy{true};
     bool baro_healthy{false};
+    bool height_healthy{false};     // height and vertical speed are corrected by a barometer or by GPS
     bool gps_healthy{false};
     bool gps_glitch_detected{false};
     uint8_t satellites{0};
-    float hdop{99.0f};
+    float eph_m{99.0f};             // horizontal accuracy of the last GPS fix
 };
 
 struct EstimatorConfig {
@@ -62,15 +63,19 @@ struct EstimatorConfig {
     float w_z_baro_vel{0.15f};      // Vertical velocity innovation weight
     float w_z_baro_bias{0.02f};     // Accelerometer Z-bias learning rate
 
-    // GPS Fusion Weights (INAV defaults)
-    float w_xy_gps_pos{0.25f};      // Horizontal position innovation weight
-    float w_xy_gps_vel{0.10f};      // Horizontal velocity innovation weight
-    float w_xy_gps_bias{0.01f};     // Horizontal accel bias learning rate
+    // GPS weights, per second: INAV's defaults and formulas (navigation_pos_estimator.c)
+    float w_xy_gps_pos{1.0f};       // inav_w_xy_gps_p
+    float w_xy_gps_vel{2.0f};       // inav_w_xy_gps_v
+    float w_z_gps_pos{0.35f};       // inav_w_z_gps_p
+    float w_z_gps_vel{0.35f};       // inav_w_z_gps_v
+    float w_acc_bias{0.01f};        // inav_w_acc_bias
+    float gps_timeout_s{1.5f};      // INAV_GPS_TIMEOUT_MS
 
     // GPS Glitch & Health Gating
-    float max_gps_hdop{3.5f};       // Maximum allowed HDOP
-    uint8_t min_satellites{6};      // Minimum satellites for position hold / nav
+    float max_eph_epv_m{10.0f};     // inav_max_eph_epv
+    uint8_t min_satellites{6};      // gps_min_sats
     float max_gps_pos_jump_m{15.0f};// Maximum allowable single-frame position jump (m)
+    uint8_t gps_reaccept_frames{10};// Consistent rejected fixes in a row that re-seat the estimate (0 = never)
 };
 
 class InertialPosEstimator {
@@ -93,9 +98,16 @@ public:
         state_ = EstimatorState{};
         baro_ground_alt_m_ = 0.0f;
         baro_calibrated_ = false;
+        gps_ground_set_ = false;
+        gps_age_s_ = 0.0f;
+        gps_dt_s_ = 0.0f;
+        gps_height_age_s_ = 0.0f;
         gps_origin_lat_ = 0.0;
         gps_origin_lon_ = 0.0;
         gps_origin_set_ = false;
+        rejected_count_ = 0u;
+        rejected_pos_n_m_ = 0.0f;
+        rejected_pos_e_m_ = 0.0f;
     }
 
     // -------------------------------------------------------------------------
@@ -113,11 +125,14 @@ public:
             accel_body_g.yaw   * GRAVITY_MSS
         };
 
-        // Rotate body acceleration into Earth (NED) frame
+        // Rotate the measured specific force into the earth frame. rotate_body_to_earth() gives
+        // (North, East, Up): the body is x forward, y left, z up, and only y is negated, so a level
+        // vehicle at rest reads +1 g on the third axis.
         Axis3f acc_earth = ahrs.rotate_body_to_earth(acc_body_mss);
 
-        // Remove 1.0G gravity from Down axis (Z points Down in NED)
-        acc_earth.yaw -= GRAVITY_MSS;
+        // Acceleration Down = gravity - specific force Up: 0 at rest, negative in a climb
+        // (1.2 g level: 9.80665 - 11.76798 = -1.96133 m/s^2, the height grows).
+        acc_earth.yaw = GRAVITY_MSS - acc_earth.yaw;
 
         // Apply learned accelerometer biases
         acc_earth.roll  -= state_.bias_acc_x;
@@ -134,6 +149,12 @@ public:
         state_.vel_n_m_s += acc_earth.roll  * dt_s;
         state_.vel_e_m_s += acc_earth.pitch * dt_s;
         state_.vel_d_m_s += acc_earth.yaw   * dt_s;
+
+        // A receiver that stops sending must not stay healthy
+        gps_age_s_ += dt_s;
+        gps_height_age_s_ += dt_s;
+        if (gps_age_s_ > config_.gps_timeout_s) state_.gps_healthy = false;
+        state_.height_healthy = state_.baro_healthy || (gps_ground_set_ && gps_height_age_s_ <= config_.gps_timeout_s);
     }
 
 
@@ -173,18 +194,18 @@ public:
     void correct_gps(
         double lat_deg, 
         double lon_deg, 
-        float alt_msl_m, 
+        float alt_msl_m,   // see correct_gps_height()
         float vel_n_m_s, 
         float vel_e_m_s, 
-        float hdop, 
+        float eph_m,        // horizontal accuracy
         uint8_t satellites) noexcept {
 
         (void)alt_msl_m;
         state_.satellites = satellites;
-        state_.hdop = hdop;
+        state_.eph_m = eph_m;
 
         // GPS Glitch & Quality Gating
-        if (hdop > config_.max_gps_hdop || satellites < config_.min_satellites) {
+        if (!(eph_m < config_.max_eph_epv_m) || satellites < config_.min_satellites) {
             state_.gps_healthy = false;
             state_.gps_glitch_detected = true;
             return; // Reject low-quality GPS frames
@@ -195,7 +216,7 @@ public:
             gps_origin_lat_ = lat_deg;
             gps_origin_lon_ = lon_deg;
             gps_origin_set_ = true;
-            state_.gps_healthy = true;
+            accept_fix();
             state_.gps_glitch_detected = false;
             return;
         }
@@ -217,29 +238,59 @@ public:
         const float jump_distance = std::sqrt(pos_diff_n * pos_diff_n + pos_diff_e * pos_diff_e);
 
         if (jump_distance > config_.max_gps_pos_jump_m) {
-            state_.gps_glitch_detected = true;
-            return; // Reject glitch frame
+            // A fix far from the estimate is a glitch, unless the receiver keeps reporting the same
+            // place: then the estimate is the one that is wrong (it drifted with no correction), and
+            // rejecting for ever would leave it wrong for ever. After gps_reaccept_frames rejected
+            // fixes in a row, each within the jump limit of the one before, the estimate is set to
+            // the GPS position and velocity.
+            const float step_n = gps_pos_n - rejected_pos_n_m_;
+            const float step_e = gps_pos_e - rejected_pos_e_m_;
+            const bool consistent = (rejected_count_ > 0u) &&
+                (std::sqrt(step_n * step_n + step_e * step_e) <= config_.max_gps_pos_jump_m);
+            rejected_count_ = consistent ? static_cast<uint8_t>(rejected_count_ + 1u) : uint8_t{1u};
+            rejected_pos_n_m_ = gps_pos_n;
+            rejected_pos_e_m_ = gps_pos_e;
+
+            if (config_.gps_reaccept_frames == 0u || rejected_count_ < config_.gps_reaccept_frames) {
+                state_.gps_glitch_detected = true;
+                return; // Reject glitch frame
+            }
+            state_.pos_n_m = gps_pos_n;
+            state_.pos_e_m = gps_pos_e;
+            state_.vel_n_m_s = vel_n_m_s;
+            state_.vel_e_m_s = vel_e_m_s;
+            rejected_count_ = 0u;
+            state_.gps_glitch_detected = false;
+            accept_fix();
+            return;
         }
 
+        rejected_count_ = 0u;
         state_.gps_glitch_detected = false;
-        state_.gps_healthy = true;
+        accept_fix();
 
-        // Apply Horizontal Position Correction
-        state_.pos_n_m += config_.w_xy_gps_pos * pos_diff_n;
-        state_.pos_e_m += config_.w_xy_gps_pos * pos_diff_e;
+        correct_axis(pos_diff_n, vel_n_m_s - state_.vel_n_m_s, config_.w_xy_gps_pos, config_.w_xy_gps_vel,
+                     state_.pos_n_m, state_.vel_n_m_s, state_.bias_acc_x);
+        correct_axis(pos_diff_e, vel_e_m_s - state_.vel_e_m_s, config_.w_xy_gps_pos, config_.w_xy_gps_vel,
+                     state_.pos_e_m, state_.vel_e_m_s, state_.bias_acc_y);
+    }
 
-        // Apply Horizontal Velocity Correction
-        const float vel_diff_n = vel_n_m_s - state_.vel_n_m_s;
-        const float vel_diff_e = vel_e_m_s - state_.vel_e_m_s;
-
-        state_.vel_n_m_s += config_.w_xy_gps_vel * vel_diff_n;
-        state_.vel_e_m_s += config_.w_xy_gps_vel * vel_diff_e;
-
-        // Learn Horizontal Accelerometer Biases
-        state_.bias_acc_x += config_.w_xy_gps_bias * vel_diff_n;
-        state_.bias_acc_y += config_.w_xy_gps_bias * vel_diff_e;
-        state_.bias_acc_x = std::clamp(state_.bias_acc_x, -1.0f, 1.0f);
-        state_.bias_acc_y = std::clamp(state_.bias_acc_y, -1.0f, 1.0f);
+    // Height and vertical speed from GPS, for a vehicle without a barometer. Call it after
+    // correct_gps() with the same fix: a fix that was refused there is not used here.
+    void correct_gps_height(float alt_msl_m, float vel_d_m_s, float epv_m) noexcept {
+        if (!(epv_m < config_.max_eph_epv_m)) return;
+        if (state_.baro_healthy || !state_.gps_healthy || state_.gps_glitch_detected) return;
+        gps_height_age_s_ = 0.0f;
+        if (!gps_ground_set_) {
+            // First fix: this height is zero, and the estimate is set to GPS (EST_Z_VALID not set in INAV)
+            gps_ground_alt_m_ = alt_msl_m;
+            gps_ground_set_ = true;
+            state_.pos_d_m = 0.0f;
+            state_.vel_d_m_s = vel_d_m_s;
+            return;
+        }
+        correct_axis(-(alt_msl_m - gps_ground_alt_m_) - state_.pos_d_m, vel_d_m_s - state_.vel_d_m_s,
+                     config_.w_z_gps_pos, config_.w_z_gps_vel, state_.pos_d_m, state_.vel_d_m_s, state_.bias_acc_z);
     }
 
     [[nodiscard]] const EstimatorState& state() const noexcept { return state_; }
@@ -249,15 +300,42 @@ public:
     }
 
 private:
+    static constexpr float kMaxAccBias = 9.80665f * 0.25f;   // INAV_ACC_BIAS_ACCEPTANCE_VALUE
+
+    void accept_fix() noexcept {
+        state_.gps_healthy = true;
+        gps_dt_s_ = std::min(gps_age_s_, config_.gps_timeout_s);
+        gps_age_s_ = 0.0f;
+    }
+
+    // One axis of INAV's GPS correction. INAV adds its bias to the acceleration, here it is
+    // subtracted, so the sign is the other way round.
+    void correct_axis(float pos_res, float vel_res, float w_p, float w_v, float& pos, float& vel, float& bias) const noexcept {
+        pos += pos_res * w_p * gps_dt_s_;
+        vel += vel_res * w_v * gps_dt_s_;
+        const float corr = gps_dt_s_ * (pos_res * w_p * w_p + vel_res * w_v * w_v);
+        bias = std::clamp(bias - corr * config_.w_acc_bias, -kMaxAccBias, kMaxAccBias);
+    }
+
     Config config_{};
     EstimatorState state_{};
 
     float baro_ground_alt_m_{0.0f};
     bool baro_calibrated_{false};
+    float gps_ground_alt_m_{0.0f};
+    bool gps_ground_set_{false};
+    float gps_age_s_{0.0f};         // since the last accepted fix
+    float gps_height_age_s_{0.0f};  // since the last height from GPS
+    float gps_dt_s_{0.0f};          // between the last two accepted fixes
 
     double gps_origin_lat_{0.0};
     double gps_origin_lon_{0.0};
     bool gps_origin_set_{false};
+
+    // Glitch re-acceptance: the last rejected fix and how many consistent ones came in a row
+    uint8_t rejected_count_{0};
+    float rejected_pos_n_m_{0.0f};
+    float rejected_pos_e_m_{0.0f};
 };
 
 // INAV Position Estimator Aliases

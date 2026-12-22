@@ -46,7 +46,6 @@ public:
     static bool flash_read(uint32_t offset, std::span<uint8_t> data) noexcept;
 
     // Bus accessors — return singleton instances initialised from SensorConfig
-    static drivers::bus::Pico2SpiBus& get_imu_spi_bus() noexcept;
     static drivers::bus::Pico2I2cBus& get_baro_mag_i2c_bus() noexcept;
 };
 
