@@ -677,3 +677,22 @@ This engineering log records design decisions, hardware trade-offs, architectura
 - **Not checked**: the other chip drivers and the rest of the flight code, line by line.
 - **Verification Evidence**: 15 of 15 tests pass plain, with ASan and UBSan, and with TSan (AbstractX working tree with the 16-bit trigger pin). `inav_e902` links: text 67534, data 656, bss 54908, inside the SRAM A2 window, no heap symbols. Both Pico 2 W programs build (firmware text 493948, bss 202648).
 - **Files Modified**: `README.md`, `docs/HARDWARE_DRIVERS.md`, `docs/ENGINEERING_LOG.md`.
+
+---
+
+### [2026-12-23] INAV's IMU Init and Failsafe Defaults Restored
+- **Category**: `product-bug`
+- **Decision** (owner, 2026-12-23): the values found different in the entry before this one are INAV's now.
+- **ICM-42688-P** (`icm42688p.hpp`, `icm42688p_regs.hpp`; reference `icm42605AccAndGyroInit()` at `940b9281`): same register order, values and delays.
+  - Anti-alias filter 258 Hz: delt 6, deltSqr 36, bit shift 10 (was 4, a row that does not exist; the comment said 536 Hz). Accel delt is written as `delt << 1`.
+  - An ICM-42605 gets INAV's row for that chip (249 Hz: 21, 440, 6); it got the 42688-P's.
+  - `GYRO_ACCEL_CONFIG0` = 0xFF, low latency (was never written).
+  - `INTF_CONFIG1` and `INT_CONFIG1` are read first and only INAV's bits change. `INTF_CONFIG1` was overwritten with 0x40, which cleared its clock select bits. Found during this change, not in the list before.
+  - Init takes 207 ms (INAV's 15 and 100 ms delays); the callers' limits are 500 ms on the boards and 1 s in SITL. The soft reset before it stays ours.
+- **Failsafe** (`failsafe.hpp`): lands 0.7 s after RC is seen lost (was 3.0 s); disarm on low throttle off (was 5 s: a vehicle coming down with the throttle low stopped its motors in the air 1 s after RC loss); minimum RTH distance 0 (was 5 m). The guard stage that holds level still exists but is not used with these defaults.
+- **Different from INAV still**: RC counts as lost 300 ms after the last frame (INAV 100 ms, MSP 200 ms), so landing starts up to 0.2 s later; RC recovery as listed on 2026-12-22.
+- **Tests**: `test_icm42688p.cpp` compares with numbers worked out from INAV's source; `test_arming_failsafe.cpp` checks that nothing happens at 0.69 s and landing at 0.71 s, and that low throttle in the air does not disarm. Both abort when built against the sources before this change. The 1000 repeated inits are 20 now, because each takes 207 ms.
+- **process-gap**: `submodule_differential_test` includes nothing from `external/`; it compares our code with numbers in the test. It is no proof of parity.
+- **Verification Evidence**: 15 of 15 tests pass plain, with ASan and UBSan, and with TSan. `inav_e902` (MinSizeRel): text 67934, data 656, bss 54908, inside the SRAM A2 window, no heap symbols. Both Pico 2 W programs build (firmware text 494668, bss 202648).
+- **Not Verified**: nothing ran on hardware. Filter effect and noise on a real chip are not measured.
+- **Files Modified**: the files named above, `test/test_main.cpp`, `docs/HARDWARE_DRIVERS.md`, `TODO.md`.

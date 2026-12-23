@@ -809,7 +809,9 @@ void test_production_navigation_and_failsafe() {
     assert(nav.state().rth_phase == flight::RthPhase::HoverOverHome);
 
     // 3. Test 2-Stage Failsafe Engine
-    flight::FailsafeEngine failsafe{flight::FailsafeConfig{.procedure = flight::FailsafeProcedure::ReturnToHome}};
+    flight::FailsafeEngine failsafe{flight::FailsafeConfig{.procedure = flight::FailsafeProcedure::ReturnToHome,
+                                                            .stage1_delay_ns = 1000000000ULL,
+                                                            .stage2_delay_ns = 3000000000ULL}};
     failsafe.reset();
 
     flight::NavMode active_nav = flight::NavMode::Manual;
@@ -1475,7 +1477,7 @@ void test_decoupled_tlp_drivers_and_scheduler() {
         }
         assert(outcome == 0);
         assert(imu_driver.is_initialized());
-        assert(sim.chip_register_writes() == 19u);   // soft reset + the 18 configuration writes
+        assert(sim.chip_register_writes() == 20u);   // soft reset + the 18 configuration writes
     }
 
     // 3. Test Top-Level BMP280 Pure TLP Driver async_init()

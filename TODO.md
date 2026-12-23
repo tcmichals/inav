@@ -204,12 +204,12 @@ Consolidate INAV Configurator, Betaflight Configurator, `python-imgui-esc-config
 
 ### Parity with INAV and the A7Z (2026-12-22)
 Compared with INAV's source: rate PID scaling and PT2/PT3 (Betaflight), dynamic low-pass, emergency landing and landing detector, GPS weights and fix check, u-blox setup.
-- [ ] **inav program for the A7Z's E902**: none exists. It needs a target that starts AbstractX and runs the IMU, GPS and compass drivers; DShot goes out through the FPGA.
-- [ ] **HMC5883L compass driver** (measured on the A5E at `0x1E`), on AbstractX's I2C.
+- [ ] **inav program for the A7Z's E902**: `src/target/cubie_e902` builds and links (IMU, GPS, compass). Not run on a board. DShot goes out through the FPGA.
+- [ ] **HMC5883L compass driver** (measured on the A5E at `0x1E`): written, on AbstractX's I2C. Not run on a board.
 - [ ] **GPS with a real receiver**: NEO-M8N, first the Pico, then the E902.
 - [ ] **Packets from the AbstractX example `gps_imu_app`** carry no GPS accuracy: `inav_linux_sbc` refuses those fixes.
-- [ ] **A test that reads INAV's settings and constants from `external/inav`** and fails when ours differ.
-- [ ] **Remaining differences** (RC loss time, recovery, RTH throttle and more): `docs/ENGINEERING_LOG.md`, 2026-12-22.
+- [ ] **A test that reads INAV's settings and constants from `external/inav`** and fails when ours differ. `submodule_differential_test` does not do this: it includes no file of `external/` and passes with `external/betaflight` not checked out.
+- [ ] **Remaining differences** (RC recovery, RTH throttle and more): `docs/ENGINEERING_LOG.md`, 2026-12-22.
 - [ ] **Every other flight function** (navigation, filters, tuning, estimator prediction): compare with INAV's source.
 
 ---

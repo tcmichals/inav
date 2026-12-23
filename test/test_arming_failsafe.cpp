@@ -12,7 +12,7 @@
  *     later when the throttle comes down; low and high again with low throttle arms
  *  6. armed with throttle: motors above 1000; switch low: disarmed, every motor 1000
  *  7. no RC frame at all: a high switch value does not arm
- *  8. armed, RC lost: stage 1 holds level (rate setpoint against the tilt), stage 2 far from
+ *  8. armed, RC lost, with a stage 1 configured: stage 1 holds level (rate setpoint against the tilt), stage 2 far from
  *     home with GPS sets RTH; RC back: Idle, pilot's mode again; still armed until the switch is low
  *  9. tilted over 25 degrees: arming refused
  */
@@ -216,7 +216,8 @@ int main(int argc, char** argv) {
         std::puts("[+] 7 stale RC does not arm");
     }
     if (only == 0 || only == 8) {   // 8
-        sitl::FlightControl fc{flight::FailsafeConfig{.procedure = flight::FailsafeProcedure::ReturnToHome}};
+        sitl::FlightControl fc{flight::FailsafeConfig{.procedure = flight::FailsafeProcedure::ReturnToHome,
+                                                         .stage1_delay_ns = 1000 * kMs, .stage2_delay_ns = 3000 * kMs}};
         uint64_t t = 1000 * kMs;
         (void)fc.step(input(sticks(1000, 1000), true, t));
         t += kMs;
@@ -272,12 +273,12 @@ int main(int argc, char** argv) {
     }
     // A vehicle with weight, drag and a ground: hover at 1500 us
     struct Flyer {
-        sitl::FlightControl fc{};
+        sitl::FlightControl fc;
         sitl::ControlInput in{};
         sitl::ControlOutput o{};
         bool shaky = true;
         float height = 0.0f, vel_up = 0.0f, ground = 0.0f, impact = 0.0f;
-        Flyer() {
+        explicit Flyer(const flight::FailsafeConfig& cfg = {}) : fc{cfg} {
             in.rc = sticks(1000, 1000);
             in.gps_healthy = true;
             in.height_ok = true;
@@ -323,9 +324,8 @@ int main(int argc, char** argv) {
                 ms += 10;
                 assert(f.height == 0.0f && "never leaves the ground");
             }
-            // low for 5 s before: disarmed at the end of stage 1. Otherwise INAV's landing: the
-            // detector needs 2 s after stage 2 began (3 s).
-            assert(ms <= (idle_ms > 5000 ? 1100 : 5200));
+            // INAV's landing, however long the throttle was low: the detector needs 2 s after 0.7 s
+            assert(ms > 2000 && ms <= 2900);
             f.in.rc_fresh = true;
             f.run(100);
             assert(!f.o.armed && "RC back with the switch still high does not arm again");
@@ -342,8 +342,10 @@ int main(int argc, char** argv) {
         f.run(8000);
         f.ground = ground;
         f.in.rc_fresh = false;
-        f.run(3100);
-        assert(f.o.failsafe == flight::FailsafeState::Stage2Land && f.o.armed);
+        f.run(690);
+        assert(f.o.failsafe == flight::FailsafeState::Monitoring && f.o.armed && "INAV: nothing before 0.7 s");
+        f.run(20);
+        assert(f.o.failsafe == flight::FailsafeState::Stage2Land && f.o.armed && "INAV: lands from 0.7 s");
         f.impact = 0.0f;
     };
     if (only == 0 || only == 11) {   // RC lost in flight: INAV's emergency landing, whatever the ground height
@@ -377,24 +379,26 @@ int main(int argc, char** argv) {
         assert(!f.o.armed && f.height > 1.0f);
         std::printf("[+] 17 from %.0f m: failsafe_off_delay (20 s) stops the motors at %.0f m\n", static_cast<double>(start), static_cast<double>(f.height));
     }
-    if (only == 0 || only == 12) {   // throttle low before the loss: 6 s disarms, 2 s lands
-        for (const int low_ms : {6000, 2000}) {
-            Flyer f;
+    if (only == 0 || only == 12) {   // throttle low before the loss: lands (INAV's default); with the delay set to 5 s, 6 s disarms
+        struct Case { uint64_t delay_ms; int low_ms; bool disarms; };
+        for (const Case c : {Case{0, 6000, false}, Case{5000, 6000, true}, Case{5000, 2000, false}}) {
+            Flyer f{flight::FailsafeConfig{.throttle_low_delay_ns = c.delay_ms * kMs}};
+            f.ground = -1000.0f;   // stays in the air
             f.arm();
             f.in.rc[2] = 1700;
             f.run(1000);
             assert(f.fc.has_flown());
             f.in.rc[2] = 1000;
-            f.run(low_ms);
+            f.run(c.low_ms);
             f.in.rc_fresh = false;
-            f.run(1100);
-            if (low_ms > 5000) {
+            f.run(800);
+            if (c.disarms) {
                 assert(!f.o.armed && f.o.failsafe == flight::FailsafeState::Stage2Disarmed);
             } else {
-                assert(f.o.armed && f.o.failsafe == flight::FailsafeState::Stage1Active);
+                assert(f.o.armed && f.o.failsafe == flight::FailsafeState::Stage2Land);
             }
         }
-        std::puts("[+] 12 throttle low for 5 s before RC loss: disarmed, shorter: failsafe goes on");
+        std::puts("[+] 12 throttle low before RC loss: lands, disarms only when throttle_low_delay is set");
     }
     if (only == 0 || only == 13) {   // pilot's RTH switch with the stick at zero
         Flyer f;

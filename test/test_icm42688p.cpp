@@ -12,7 +12,7 @@
  *  3. arming DRDY sends DMA_CFG SETUP (burst 0x9D, 14 bytes, Telemetry) then ENABLE
  *  4. a DMA_STREAM sample parses to g, deg/s and degC
  *  5. a silent bus does not hang: with_timeout returns the timeout
- *  6. 1000 inits: the coroutine pool and the engine stay flat
+ *  6. 20 inits (each about 210 ms): the coroutine pool and the engine stay flat
  *  7. SITL: against the simulator's chip model (its own register file, written from the datasheet)
  *     no sample comes before the driver has configured the chip and armed the stream; after that
  *     each simulator step gives one sample, and it parses to the simulator's own accel and gyro
@@ -92,8 +92,9 @@ struct ChipModel {
 ChipModel g_chip;
 
 template <typename Done>
-void pump(Done done, int max_iters = 2'000'000) {
-    for (int i = 0; i < max_iters && !done(); ++i) {
+void pump(Done done, uint64_t max_us = 5'000'000u) {
+    const uint64_t end = hal::get_timer_driver().get_time_us() + max_us;
+    while (!done() && hal::get_timer_driver().get_time_us() < end) {
         g_chip.service();
         g_io.poll_completions();
         (void)abstractx::step();
@@ -140,17 +141,36 @@ int main() {
     Icm42688p imu{g_io, {1, 0}, cfg};
 
     {   // 1
+        g_chip.bank[0][0x4D] = 0x91u;   // reset values of the two registers that are read first
+        g_chip.bank[0][0x64] = 0x10u;
+        const uint64_t t0 = hal::get_timer_driver().get_time_us();
         assert(init_once(imu) == ImuInitResult::Ok && imu.is_initialized());
+        const uint64_t init_ms = (hal::get_timer_driver().get_time_us() - t0) / 1000u;
         assert(g_chip.wrong_device == 0 && "requests carry the board's bus and chip select");
         assert(g_chip.bank[0][regs::REG_DEVICE_CONFIG] == 0x01u && "soft reset written");
         assert(g_chip.bank[0][regs::REG_PWR_MGMT0] == 0x0Fu && "accel and gyro low-noise");
         assert(g_chip.bank[0][regs::REG_GYRO_CONFIG0] == 0x06u && "2000 dps, 1 kHz");
         assert(g_chip.bank[0][regs::REG_ACCEL_CONFIG0] == 0x06u && "16 g, 1 kHz");
-        assert(g_chip.bank[1][regs::B1_GYRO_CONFIG_STATIC3] == regs::AAF_DELT && "gyro AAF in bank 1");
-        assert(g_chip.bank[2][regs::B2_ACCEL_CONFIG_STATIC2] == regs::AAF_DELT && "accel AAF in bank 2");
+        // Numbers worked out from INAV's accgyro_icm42605.c, not taken from our constants
+        const auto aaf = [](const std::array<uint8_t, 128>& b, size_t at, uint8_t v0, uint8_t v1, uint8_t v2) {
+            return b[at] == v0 && b[at + 1] == v1 && b[at + 2] == v2;
+        };
+        assert(aaf(g_chip.bank[1], 0x0C, 6, 36, 0xA0) && "gyro AAF 258 Hz: delt 6, deltSqr 36, shift 10");
+        assert(aaf(g_chip.bank[2], 0x03, 12, 36, 0xA0) && "accel AAF 258 Hz: delt << 1");
+        assert(g_chip.bank[0][0x52] == 0xFFu && "low-latency UI filters");
+        assert(g_chip.bank[0][0x14] == 0x03u && g_chip.bank[0][0x63] == 0x00u);
+        assert(g_chip.bank[0][0x64] == 0x60u && "async reset bit cleared");
+        assert(g_chip.bank[0][0x4D] == 0x51u && "AFSR off, clock select bits kept");
+        assert(init_ms >= 205 && init_ms < 400 && "INAV's delays, inside the callers' 500 ms");
         assert(g_chip.bank[0][regs::REG_INT_SOURCE0] == regs::UI_DRDY_INT1_EN && "DRDY routed to INT1");
         assert(g_chip.sel == 0 && "left in bank 0");
-        std::printf("[+] 1 init Ok: %d register writes, all in the right bank\n", g_chip.writes);
+        std::printf("[+] 1 init Ok: %d register writes with INAV's values, %llu ms\n", g_chip.writes,
+                    static_cast<unsigned long long>(init_ms));
+        ChipModel saved = g_chip;
+        g_chip.who_am_i = 0x42u;   // ICM-42605: INAV's row nearest to 256 Hz is another one
+        assert(init_once(imu) == ImuInitResult::Ok);
+        assert(aaf(g_chip.bank[1], 0x0C, 21, 0xB8, 0x61) && aaf(g_chip.bank[2], 0x03, 42, 0xB8, 0x61));
+        g_chip = saved;
     }
     {   // 2
         ChipModel saved = g_chip;
@@ -200,10 +220,10 @@ int main() {
         assert(init_once(imu) == ImuInitResult::Ok);
         const size_t hw = coro::coro_pool_high_water();
         const size_t used = coro::coro_pool_used();
-        for (int i = 0; i < 1000; ++i) assert(init_once(imu) == ImuInitResult::Ok);
+        for (int i = 0; i < 20; ++i) assert(init_once(imu) == ImuInitResult::Ok);
         assert(coro::coro_pool_high_water() == hw && coro::coro_pool_used() == used && "no frame leak");
         assert(g_tx.empty() && g_rx.empty() && Dispatcher::dropped_resumes() == 0);
-        std::printf("[+] 6 1000 inits: pool high water %zu B, used %zu B, unchanged\n", hw, used);
+        std::printf("[+] 6 20 inits: pool high water %zu B, used %zu B, unchanged\n", hw, used);
     }
     {   // 7
         static SpscTlpRing<> tx, rx;

@@ -103,9 +103,11 @@ All hardware drivers follow a strict non-blocking coroutine lifecycle using C++2
     if (!ok(co_await io_.async_transact(write_req(REG_DEVICE_CONFIG, 0x01u)))) co_return ImuInitResult::BusError;
     (void)co_await hal::get_timer_driver().sleep_ms_async(2u);   // oscillator lock after reset
 
-    for (const RegWrite& w : init_writes(cfg_)) {   // power mode, ODR, full scale, AAF, DRDY on INT1
-        if (!ok(co_await io_.async_transact(write_req(w.reg_addr, w.value)))) co_return ImuInitResult::BusError;
-        if (w.reg_addr == REG_PWR_MGMT0) (void)co_await hal::get_timer_driver().sleep_ms_async(1u);
+    for (const InitStep& w : init_steps(cfg_, id)) {   // INAV's order, values and delays, about 210 ms
+        uint8_t value = w.value;
+        if (w.keep != 0u) { /* read the register and keep these bits */ }
+        if (!ok(co_await io_.async_transact(write_req(w.reg, value)))) co_return ImuInitResult::BusError;
+        if (w.delay_ms != 0u) (void)co_await hal::get_timer_driver().sleep_ms_async(w.delay_ms);
     }
     initialized_ = true;
     co_return ImuInitResult::Ok;

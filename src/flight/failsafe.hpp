@@ -11,9 +11,9 @@
  *   - Upstream INAV: src/main/flight/failsafe.c
  *
  * Features:
- * 1. Stage 1 Guard Timer (e.g. 1.0s RC link loss) -> Locks level attitude.
- * 2. Stage 2 Activation (e.g. 3.0s RC link loss) -> Lands (default) or returns home (config).
- *    With the throttle low for some time before the loss it disarms at the end of stage 1 instead.
+ * 1. The defaults are INAV's: 0.7 s after RC loss it lands, or returns home (config).
+ * 2. Off by default: a stage before that which holds level (stage1_delay_ns below stage2_delay_ns),
+ *    and disarming at stage1_delay_ns when the throttle was low before the loss.
  * 3. Intelligent GPS Fallback (If GPS fix is lost, falls back to Emergency Land).
  * 4. Ground Touchdown Disarm Guard.
  *
@@ -46,10 +46,11 @@ struct FailsafeConfig {
     uint64_t off_delay_ns{20000000000ULL};   // INAV failsafe_off_delay: disarm this long after stage 2 began, 0 = never
     // The vehicle disarms on RC loss when the throttle was low for this long before it
     // (INAV failsafe_throttle_low_delay, which is off by default there). 0 = off.
-    uint64_t throttle_low_delay_ns{5000000000ULL};
-    uint64_t stage1_delay_ns{1000000000ULL}; // 1.0s guard interval
-    uint64_t stage2_delay_ns{3000000000ULL}; // 3.0s RTH activation threshold
-    float min_rth_distance_m{5.0f};          // If closer than 5m to home, land directly
+    uint64_t throttle_low_delay_ns{0};
+    // INAV has one delay: failsafe_delay (0.5 s) + PERIOD_RXDATA_FAILURE (0.2 s). Equal values: no stage 1.
+    uint64_t stage1_delay_ns{700000000ULL};
+    uint64_t stage2_delay_ns{700000000ULL};
+    float min_rth_distance_m{0.0f};          // closer to home than this: land (INAV failsafe_min_distance), 0 = off
 };
 
 class FailsafeEngine {
@@ -111,7 +112,7 @@ public:
             }
             // Stage 2 Decision Logic
             if (config_.procedure == FailsafeProcedure::ReturnToHome &&
-                gps_healthy && distance_to_home_m > config_.min_rth_distance_m) {
+                gps_healthy && distance_to_home_m >= config_.min_rth_distance_m) {
                 state_ = FailsafeState::Stage2Rth;
                 active_nav_mode = NavMode::ReturnToHome;
             } else {

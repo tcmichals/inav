@@ -42,36 +42,48 @@ public:
     Icm42688p(coro::CoroutineIoEngine& io, SpiDevice dev, const ImuConfig& cfg = ImuConfig{}) noexcept
         : io_{io}, dev_{dev}, cfg_{cfg} {}
 
-    // The writes after the soft reset, in order, for this configuration (bank selects included).
-    [[nodiscard]] static constexpr std::array<RegWrite, 18> init_writes(const ImuConfig& cfg) noexcept {
+    // One write of the init sequence. Bits in `keep` are read from the chip first and stay as they are.
+    struct InitStep {
+        uint8_t reg;
+        uint8_t value;
+        uint8_t delay_ms{0};
+        uint8_t keep{0};
+    };
+
+    // The writes after the soft reset: INAV's icm42605AccAndGyroInit(), same order, values and delays.
+    [[nodiscard]] static constexpr std::array<InitStep, 19> init_steps(const ImuConfig& cfg, uint8_t who_am_i) noexcept {
         using namespace icm42688p_regs;
         const uint8_t odr = icm42688p::odr_from_hz(cfg.odr_hz);
         const uint8_t gfs = icm42688p::gyro_fs_from_dps(cfg.gyro_range_dps);
         const uint8_t afs = icm42688p::accel_fs_from_g(cfg.accel_range_g);
-        const auto aaf5 = static_cast<uint8_t>((AAF_BITSHIFT << 4u) | AAF_DELTSQR_H);
+        const AafConfig aaf = (who_am_i == WHO_AM_I_ICM42605) ? AAF_42605_249HZ : AAF_42688P_258HZ;
+        const auto deltsqr_l = static_cast<uint8_t>(aaf.deltsqr & 0xFFu);
+        const auto aaf5 = static_cast<uint8_t>((aaf.deltsqr >> 8u) | (aaf.bitshift << 4u));
         return {{
             {REG_BANK_SEL, 0x00u},
-            {REG_INTF_CONFIG1, AFSR_DISABLE},
-            {REG_PWR_MGMT0, static_cast<uint8_t>(ACCEL_MODE_LN | GYRO_MODE_LN)},
-            {REG_GYRO_CONFIG0, static_cast<uint8_t>((gfs << 5u) | odr)},
-            {REG_ACCEL_CONFIG0, static_cast<uint8_t>((afs << 5u) | odr)},
+            {REG_PWR_MGMT0, static_cast<uint8_t>(ACCEL_MODE_LN | GYRO_MODE_LN), 15u},
+            {REG_GYRO_CONFIG0, static_cast<uint8_t>((gfs << 5u) | odr), 15u},
+            {REG_ACCEL_CONFIG0, static_cast<uint8_t>((afs << 5u) | odr), 15u},
+            {REG_GYRO_ACCEL_CFG0, UI_FILT_BW_LOW_LATENCY, 15u},
             {REG_BANK_SEL, 0x01u},
-            {B1_GYRO_CONFIG_STATIC3, AAF_DELT},
-            {B1_GYRO_CONFIG_STATIC4, AAF_DELTSQR_L},
+            {B1_GYRO_CONFIG_STATIC3, aaf.delt},
+            {B1_GYRO_CONFIG_STATIC4, deltsqr_l},
             {B1_GYRO_CONFIG_STATIC5, aaf5},
             {REG_BANK_SEL, 0x02u},
-            {B2_ACCEL_CONFIG_STATIC2, AAF_DELT},
-            {B2_ACCEL_CONFIG_STATIC3, AAF_DELTSQR_L},
+            {B2_ACCEL_CONFIG_STATIC2, static_cast<uint8_t>(aaf.delt << 1u)},   // the accel field starts at bit 1
+            {B2_ACCEL_CONFIG_STATIC3, deltsqr_l},
             {B2_ACCEL_CONFIG_STATIC4, aaf5},
             {REG_BANK_SEL, 0x00u},
-            {REG_INT_CONFIG, static_cast<uint8_t>(INT1_DRIVE_PP | INT1_POLARITY_HIGH | INT1_MODE_PULSED)},
-            {REG_INT_CONFIG0, 0x00u},
-            {REG_INT_CONFIG1, static_cast<uint8_t>(INT_TPULSE_8US | INT_TDEASSERT_DISABLED)},
+            {REG_INT_CONFIG, static_cast<uint8_t>(INT1_DRIVE_PP | INT1_POLARITY_HIGH | INT1_MODE_PULSED), 15u},
+            {REG_INT_CONFIG0, 0x00u, 100u},
             {REG_INT_SOURCE0, UI_DRDY_INT1_EN},
+            {REG_INT_CONFIG1, static_cast<uint8_t>(INT_TPULSE_8US | INT_TDEASSERT_DISABLED), 15u,
+             static_cast<uint8_t>(~(INT_TPULSE_8US | INT_TDEASSERT_DISABLED | INT_ASYNC_RESET_BIT))},
+            {REG_INTF_CONFIG1, AFSR_DISABLE, 15u, static_cast<uint8_t>(~AFSR_MASK)},
         }};
     }
 
-    // A lost completion never arrives: the caller bounds this with coro::with_timeout.
+    // Takes about 210 ms (INAV's delays). A lost completion never arrives: the caller bounds this with coro::with_timeout.
     [[nodiscard]] coro::Task<ImuInitResult> init_async() noexcept {
         using namespace icm42688p_regs;
         initialized_ = false;
@@ -83,9 +95,15 @@ public:
         if (!ok(co_await io_.async_transact(write_req(REG_DEVICE_CONFIG, 0x01u)))) co_return ImuInitResult::BusError;
         (void)co_await hal::get_timer_driver().sleep_ms_async(2u);   // oscillator lock after reset
 
-        for (const RegWrite& w : init_writes(cfg_)) {
-            if (!ok(co_await io_.async_transact(write_req(w.reg_addr, w.value)))) co_return ImuInitResult::BusError;
-            if (w.reg_addr == REG_PWR_MGMT0) (void)co_await hal::get_timer_driver().sleep_ms_async(1u);
+        for (const InitStep& w : init_steps(cfg_, id)) {
+            uint8_t value = w.value;
+            if (w.keep != 0u) {
+                const Tlp64 old = co_await io_.async_transact(read_req(w.reg));
+                if (!ok(old)) co_return ImuInitResult::BusError;
+                value = static_cast<uint8_t>(value | (data(old, 1) & w.keep));
+            }
+            if (!ok(co_await io_.async_transact(write_req(w.reg, value)))) co_return ImuInitResult::BusError;
+            if (w.delay_ms != 0u) (void)co_await hal::get_timer_driver().sleep_ms_async(w.delay_ms);
         }
         initialized_ = true;
         co_return ImuInitResult::Ok;

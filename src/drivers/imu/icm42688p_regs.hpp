@@ -72,14 +72,23 @@ namespace icm42688p_regs {
     // INT_SOURCE0: DRDY to INT1
     static constexpr uint8_t UI_DRDY_INT1_EN = (1u << 3u);
 
-    // INTF_CONFIG1: disable AFSR (adaptive frequency scaling causes ODR jitter)
+    // INTF_CONFIG1: disable AFSR (adaptive frequency scaling causes ODR jitter). The other bits keep
+    // their value: they select the clock.
+    static constexpr uint8_t AFSR_MASK    = 0xC0u;
     static constexpr uint8_t AFSR_DISABLE = 0x40u;
 
-    // AAF for a 536 Hz corner at 8 kHz ODR (TDK application note): delt 6, deltsqr 36, bitshift 4
-    static constexpr uint8_t AAF_DELT       = 6u;
-    static constexpr uint8_t AAF_DELTSQR_L  = 36u;
-    static constexpr uint8_t AAF_DELTSQR_H  = 0u;
-    static constexpr uint8_t AAF_BITSHIFT    = 4u;
+    // GYRO_ACCEL_CONFIG0: low-latency UI filter for accel [7:4] and gyro [3:0]
+    static constexpr uint8_t UI_FILT_BW_LOW_LATENCY = 0xFFu;
+
+    // Anti-alias filter, one row of the datasheet's table (section 5.3)
+    struct AafConfig {
+        uint8_t delt;
+        uint16_t deltsqr;
+        uint8_t bitshift;
+    };
+    // The rows INAV picks for its 256 Hz gyro LPF, and for the accel always (aafLUT42688, aafLUT42605)
+    static constexpr AafConfig AAF_42688P_258HZ{6u, 36u, 10u};
+    static constexpr AafConfig AAF_42605_249HZ{21u, 440u, 6u};
 }
 
 namespace icm42688p {
