@@ -659,3 +659,21 @@ This engineering log records design decisions, hardware trade-offs, architectura
 - **Verification Evidence**: Pico at HEAD (a8985f7): neither target compiles (`icm42688p.hpp:272: 'Pico2SpiBus' has no member named 'burst_read'`), so there is no size to compare. Pico after (arm-none-eabi-gcc 15.2.1, Release, `pico2_w`): `inav_abstractx_pico2w.elf` text 483152, bss 201388; `inav_pico2_imu_test.elf` text 146288, bss 118756. Coroutine frames (ARM, from DWARF): flight firmware `run_loop` 1152, `imu_task` 320, baro task 208, `init_async` 1344, `arm_drdy_stream` 832, timer sleep 136, service 48 + 44 B, the largest set alive at once about 3.5 KB of the 61440 B pool; bench `bench_task` 512 + the same driver frames, about 2.3 KB. Host: plain, ASan+UBSan and TSan builds each 13 of 14 ctest tests passed, no sanitizer report; `UnitTests` aborts at `test_main.cpp:682` (`pos_n_m > 0` after two GPS fixes with no IMU step between them, from the same day's `pos_estimator.hpp` change, not from this entry); with that one assertion disabled in a scratch copy all 20 suites pass in the three builds. `icm42688p_test` 7 of 7 cases (case 7 new: simulator silent before arm, then 100 of 100 samples equal to the simulator's values). SITL 6 s: 5009 IMU samples, 1 stream drop, arming over MSP refused with the switch high from the first frame and accepted after throttle low and a low-to-high switch (motors 1600).
 - **Test check of the test**: driver copy without `ACCEL_MODE_LN` in PWR_MGMT0: `icm42688p_test` aborts at line 146 and SITL gets 0 samples and never arms; copy with the burst register replaced by WHO_AM_I: aborts at line 173.
 - **Not Verified**: nothing ran on hardware. Not checked on a board: the `wfe` host loop and its wake by the timer alarm and the SPI DMA and DRDY interrupts, AbstractX's IoProcessor on Core 1 while Core 0 runs Wi-Fi, 24 MHz SPI through AbstractX's driver, stdio on UART1, the old engine's `steady_clock` waits for the BMP280 on ARM, `linux_sbc_main.cpp` beyond compiling.
+
+---
+
+### [2026-12-23] Check Against INAV's Source: Differences Found, Nothing Changed
+- **Category**: `process-gap`
+- **Rule** (owner): flight control and chip drivers are here, low-level drivers are in AbstractX, and this code must work like INAV. The flight code is a mix of INAV and Betaflight; `README.md` section 1 now says which part is which.
+- **Ownership**: the new E902 files (`src/target/cubie_e902/`, `hmc5883l.hpp`) access no registers; SPI, I2C, UART, DMA and RPMsg come from AbstractX. `[SPEC-E902-01]` and `[SPEC-DRV-03]` were cited in the code but not written; they are now in `HARDWARE_DRIVERS.md`.
+- **Same as INAV** (`940b9281`): HMC5883L detection, registers, delays and axis order.
+- **Different from INAV, failsafe** (`failsafe.hpp`): stage 1 after 1.0 s and stage 2 after 3.0 s (INAV: one delay, `failsafe_delay` 0.5 s plus 0.2 s); disarm after 5 s of low throttle is on, added 2026-12-22 (INAV `failsafe_throttle_low_delay` 0, off); 5 m minimum RTH distance (INAV `failsafe_min_distance` 0). See also "Differences from INAV that are left" of 2026-12-22.
+- **Different from INAV, ICM-42688-P** (`icm42688p_regs.hpp`, `icm42688p.hpp`, `accgyro_icm42605.c`):
+  - AAF bit shift is 4; INAV's 258 Hz row is delt 6, deltSqr 36, bit shift **10**.
+  - Accel AAF delt is written as 6; INAV writes `delt << 1` = 12.
+  - `GYRO_ACCEL_CONFIG0` (0x52) is never written; INAV writes 0xFF (low latency).
+  - 1 ms wait after `PWR_MGMT0`; INAV waits 15 ms, and 15 to 100 ms after most later writes. A soft reset with a 2 ms wait is in our init and not in INAV's init function.
+- **Why no test found it**: `test_icm42688p.cpp` checks our own register list, not INAV's values.
+- **Not checked**: the other chip drivers and the rest of the flight code, line by line.
+- **Verification Evidence**: 15 of 15 tests pass plain, with ASan and UBSan, and with TSan (AbstractX working tree with the 16-bit trigger pin). `inav_e902` links: text 67534, data 656, bss 54908, inside the SRAM A2 window, no heap symbols. Both Pico 2 W programs build (firmware text 493948, bss 202648).
+- **Files Modified**: `README.md`, `docs/HARDWARE_DRIVERS.md`, `docs/ENGINEERING_LOG.md`.

@@ -27,7 +27,7 @@ struct SpiDevice {
 
 struct DrdyStream {
     uint8_t auto_channel{0};   // the board's auto channel for this IMU (IoProcessorSetup::channels)
-    uint8_t trigger_pin{0};    // INT1 GPIO
+    uint16_t trigger_pin{0};   // INT1 GPIO
     uint8_t source_tag{1};     // tag carried by every sample TLP
 };
 
@@ -102,7 +102,8 @@ public:
         asp_tlp_auto_dma_cfg_t c{};
         c.cmd = ASP_DMA_CMD_SETUP;
         c.channel_id = s.auto_channel;
-        c.trigger_pin = s.trigger_pin;
+        c.trigger_pin = static_cast<uint8_t>(s.trigger_pin & 0xFFu);
+        c.trigger_pin_hi = static_cast<uint8_t>(s.trigger_pin >> 8u);
         c.trigger_edge = ASP_GPIO_EDGE_RISING;   // INT1 push-pull, active high
         c.bus_type = 0;                          // SPI
         c.bus_id = dev.bus_id;

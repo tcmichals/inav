@@ -25,6 +25,17 @@ In `inav-abstractx`, all peripheral device drivers are implemented as self-conta
 * **Not ported**: SBAS and constellation setup and satellite details; the receiver keeps its own constellations.
 * **Verified by**: `host-tests` (`test/test_ublox_gps.cpp`). Not run with a real receiver.
 
+### `[SPEC-DRV-03]` The HMC5883L compass driver
+* **Requirement**: `Hmc5883l` (`src/drivers/mag/hmc5883l.hpp`) is a port of INAV's `drivers/compass/compass_hmc5883l.c` on AbstractX's I2C bridge packets. Detection, register values, delays and the X, Z, Y order are INAV's.
+* **Requirement**: a sample goes out as a telemetry packet with tag 3, X, Y, Z big-endian.
+* **Verified by**: not yet. It has no test and has not run with a real chip.
+
+### `[SPEC-E902-01]` The sensor program for the E902 (Cubie A7Z)
+* **Requirement**: `src/target/cubie_e902/` only connects inav's chip drivers to AbstractX's E902 target and sends every sample to Linux on the RPMsg endpoint `abstractx-tlp`. It holds the aircraft's wiring and no flight code (the E902 has no floating point unit).
+* **Requirement**: SPI, I2C, UART, DMA, GPIO interrupts, the resource table and RPMsg come from AbstractX (`targets/allwinner_e902`, sources shared with `allwinner_e906`). No register access here.
+* **Requirement**: the Linux remoteproc driver, which loads the image, is in `linux-cubie`.
+* **Verified by**: the build only (`src/target/cubie_e902/CMakeLists.txt`: memory window and no heap). Not run on a board.
+
 ---
 
 ## 2. Sensor Driver Matrix

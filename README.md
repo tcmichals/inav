@@ -16,6 +16,26 @@ The system is deployed uniformly across four heterogeneous hardware platforms:
 - **ESP32-P4-WIFI6 (Kit A / Slim)**: Dual-core 400 MHz RISC-V companion with 2-lane MIPI-CSI 120 fps optical flow camera and Wi-Fi 6 telemetry.
 - **Linux Desktop SITL**: 6-DOF multicopter software-in-the-loop simulation with INAV Configurator TCP server (port 5760).
 
+### Where the flight code comes from: INAV and Betaflight
+
+This is not a build of upstream INAV. The flight code is a mix of **INAV** and **Betaflight**, ported to C++20, and runs on **AbstractX**:
+
+| Part | From |
+| :--- | :--- |
+| Attitude (AHRS), position estimator, navigation, RTH, landing, wind estimator | INAV |
+| Failsafe, EZ-Tune, autotune, Smith predictor, RPM filter, dynamic notch, dynamic LPF | INAV |
+| Rate PID: P, I, D and feedforward scaling, feedforward, anti-gravity, D-min, thrust linearization | Betaflight |
+| Rate PID: D-term filters, I-term rotation, angle and horizon mode | INAV, with Betaflight's `rotateVector()` and earth-reference yaw |
+| Mixer, airmode, PT1 / PT2 / PT3 and biquad filters | Both |
+| Chip drivers with an INAV source: u-blox GPS, HMC5883L | INAV |
+| ESC passthrough | Betaflight |
+| MSP protocol | INAV |
+| SPI, I2C, UART, GPIO, DMA, timers, RPMsg, coroutines, TLP bus | AbstractX, not in this repository |
+
+Reference versions: INAV `940b9281` (`external/inav`), Betaflight `d593400a0` (`external/betaflight`). Each source file names its upstream files in its header; section 4 lists them.
+
+**Rule**: a ported part behaves like its source, defaults included. A difference is a fault unless the owner decided it and it is listed in [`docs/ENGINEERING_LOG.md`](docs/ENGINEERING_LOG.md). The differences known today are in the entry of 2026-12-23.
+
 ### Workspace Integration (`flight`)
 `inav` is integrated, tested, and pinned inside the [`tcmichals/flight`](https://github.com/tcmichals/flight) repository workspace. The parent `flight` manifest ([`default.xml`](../flight/default.xml)) coordinates tested git revisions across `inav`, `AbstractX`, `abstractx-fpga`, and `pio2`. When working within the `flight` workspace, `CMakePresets.json` passes `ABSTRACTX_PATH` automatically.
 
@@ -184,12 +204,12 @@ Algorithms are ported from upstream C sources in [`external/inav/src/main/`](ext
 | **Mahony AHRS** | `inav/src/main/flight/imu.c` | [`src/flight/attitude.hpp`](src/flight/attitude.hpp) | 11-stage Mahony orientation filter with centrifugal acceleration compensation ($\vec{a}_{\text{cent}} = \vec{v} \times \vec{\omega}$), gravity vector weighting, and magnetometer/GPS fusion. |
 | **Dynamic Gyro Notch** | `inav/src/main/flight/gyroanalyse.c` | [`src/flight/gyro_analyse.hpp`](src/flight/gyro_analyse.hpp) | 4-stage FFT analysis pipeline using Hanning windowing and parabolic peak interpolation for center frequency tracking. |
 | **Dynamic Gyro LPF** | `inav/src/main/flight/dynamic_lpf.c` | [`src/flight/dynamic_lpf.hpp`](src/flight/dynamic_lpf.hpp) | 1st/2nd-order dynamic low-pass filter scaled to throttle and motor RPM. |
-| **Rate PID & Acro** | `betaflight/src/main/flight/pid.c` | [`src/flight/pid.hpp`](src/flight/pid.hpp) | Betaflight Rate PID loop with Feedforward 2.0, Anti-Gravity quadratic boost, D-Min scaling, and PT1/PT2/Biquad filtering. |
+| **Rate PID & Acro** | `betaflight/src/main/flight/pid.c`<br>`inav/src/main/flight/pid.c` | [`src/flight/pid.hpp`](src/flight/pid.hpp) | Betaflight Rate PID loop with Feedforward 2.0, Anti-Gravity quadratic boost, D-Min scaling, and PT1/PT2/Biquad filtering. |
 | **Inertial Position Estimator**| `inav/src/main/navigation/navigation_pos_estimator.c` | [`src/flight/pos_estimator.hpp`](src/flight/pos_estimator.hpp) | 2nd-order complementary position estimator fusing accelerometer, barometer, and GPS data with continuous accelerometer bias tracking. |
 | **3D Navigation Suite** | `inav/src/main/navigation/navigation.c` | [`src/flight/navigation.hpp`](src/flight/navigation.hpp) | Waypoint loitering, S-curve kinematic velocity profiling ($v = \min(v_{\text{max}}, \sqrt{2ad})$), and 3-phase Return-to-Home (RTH). |
 | **AutoTune & EZ-Tune** | `inav/src/main/flight/pid_autotune.c`<br>`ez_tune.c` | [`src/flight/autotune.hpp`](src/flight/autotune.hpp)<br>[`src/flight/ez_tune.hpp`](src/flight/ez_tune.hpp) | Åström-Hägglund relay limit-cycle tuning and 3-slider parameter synthesis. |
 | **DShot RPM Filtering** | `inav/src/main/flight/rpm_filter.c` | [`src/flight/rpm_filter.hpp`](src/flight/rpm_filter.hpp) | Cascaded biquad notch filters tracked to motor telemetry RPM harmonics. |
-| **Flight Mixer** | `inav/src/main/flight/mixer.c` | [`src/flight/mixer.hpp`](src/flight/mixer.hpp) | Multi-rotor and fixed-wing motor/servo output mixing, airmode logic, and torque limiting. |
+| **Flight Mixer** | `inav/src/main/flight/mixer.c`<br>`betaflight/src/main/flight/mixer.c` | [`src/flight/mixer.hpp`](src/flight/mixer.hpp) | Multi-rotor and fixed-wing motor/servo output mixing, airmode logic, and torque limiting. |
 | **Failsafe System** | `inav/src/main/flight/failsafe.c` | [`src/flight/failsafe.hpp`](src/flight/failsafe.hpp) | 2-stage failsafe engine handling signal loss detection, level descent, and emergency landing/RTH procedures. |
 | **Blackbox CTF Logging** | `inav/src/main/blackbox/blackbox.c` | [`src/logging/blackbox_ctf.hpp`](src/logging/blackbox_ctf.hpp) | Common Trace Format binary event logging and high-rate flight data streaming. |
 | **MSP Serial Protocol** | `inav/src/main/io/msp.c` | [`src/msp/msp_protocol.cpp`](src/msp/msp_protocol.cpp) | MSP v1 and MSP v2 serialization compatible with INAV Configurator (TCP port 5760). |
