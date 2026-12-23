@@ -148,6 +148,13 @@ public:
         init_filters();
     }
 
+    // The time between two update() calls. The filters' cutoff frequencies are only right for it.
+    void set_loop_time(float dt_s) noexcept {
+        if (!(dt_s > 0.0f)) return;
+        loop_dt_s_ = dt_s;
+        init_filters();
+    }
+
     [[nodiscard]] const PidConfig& get_config() const noexcept {
         return config_;
     }
@@ -343,18 +350,20 @@ public:
     }
 
 private:
+    float loop_dt_s_{0.001f};
+
     void init_filters() noexcept {
         for (size_t axis = 0; axis < 3; ++axis) {
-            ff_filter_[axis].set_cutoff(config_.ff_smooth_cutoff_hz, 0.001f);
-            dterm_lpf1_[axis].set_cutoff(config_.dterm_lpf1_hz, 0.001f);
-            dterm_lpf2_[axis].set_cutoff(config_.dterm_lpf2_hz, 0.001f);
+            ff_filter_[axis].set_cutoff(config_.ff_smooth_cutoff_hz, loop_dt_s_);
+            dterm_lpf1_[axis].set_cutoff(config_.dterm_lpf1_hz, loop_dt_s_);
+            dterm_lpf2_[axis].set_cutoff(config_.dterm_lpf2_hz, loop_dt_s_);
             if (config_.dterm_notch_hz > 0.0f) {
-                dterm_notch_[axis].configure(BiquadType::Notch, config_.dterm_notch_hz, 1000.0f, config_.dterm_notch_q);
+                dterm_notch_[axis].configure(BiquadType::Notch, config_.dterm_notch_hz, 1.0f / loop_dt_s_, config_.dterm_notch_q);
             }
-            d_boost_lpf_[axis].set_cutoff(config_.d_boost_cutoff_hz, 0.001f);
-            iterm_relax_lpf_[axis].set_cutoff(config_.iterm_relax_cutoff_hz, 0.001f);
+            d_boost_lpf_[axis].set_cutoff(config_.d_boost_cutoff_hz, loop_dt_s_);
+            iterm_relax_lpf_[axis].set_cutoff(config_.iterm_relax_cutoff_hz, loop_dt_s_);
         }
-        ag_filter_.set_cutoff(config_.anti_gravity_cutoff_hz, 0.001f);
+        ag_filter_.set_cutoff(config_.anti_gravity_cutoff_hz, loop_dt_s_);
     }
 
     // The I-term vector stays fixed in space while the body turns, so in body axes it turns the

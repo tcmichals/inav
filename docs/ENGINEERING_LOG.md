@@ -696,3 +696,34 @@ This engineering log records design decisions, hardware trade-offs, architectura
 - **Verification Evidence**: 15 of 15 tests pass plain, with ASan and UBSan, and with TSan. `inav_e902` (MinSizeRel): text 67934, data 656, bss 54908, inside the SRAM A2 window, no heap symbols. Both Pico 2 W programs build (firmware text 494668, bss 202648).
 - **Not Verified**: nothing ran on hardware. Filter effect and noise on a real chip are not measured.
 - **Files Modified**: the files named above, `test/test_main.cpp`, `docs/HARDWARE_DRIVERS.md`, `TODO.md`.
+
+---
+
+### [2026-12-23] Linux Flight Loop Waits for Data; First Run on the Cubie A7Z
+- **Category**: `product-bug`
+- **Cause of the 1 ms timer**: the loop of 2026-08-14 called the flight task and slept 1 ms, because the old engine could not wake it. The task moved to AbstractX's coroutines; the sleep stayed. A sample waited up to 1 ms for the flight code.
+- **Fix** (`linux_sbc_main.cpp`): one real-time thread under AbstractX's POSIX host. It sleeps until a co-processor packet, a UDP packet or a deadline is there. The receiver thread is gone. MSP and logger threads start before the real-time setup, so they no longer inherit priority 99 and the flight core.
+- **Never connected on the A7Z**: the program opened `/dev/rpmsg0`, which does not exist there until it is asked for. It uses AbstractX's `open_channel()` now, and tries again when the co-processor is missing or lost.
+- **MSP** (`msp_server.hpp`): AbstractX's lock instead of a spin lock; `MSP_EEPROM_WRITE` writes its file outside it.
+- **Changed**: UDP 9870 takes packets from this machine only. New options `--core N` (default 3) and `--stats`.
+- **Verification Evidence** (A7Z, `inav_e902` with the IMU at 4 kHz, `inav_linux_sbc --core 7 --stats`): IMU 4,036/s, compass 10/s, GPS 8/s with 13 satellites, MSP answers over the network. IMU samples missed in 7 s each: 0 idle, 0 with 7 and 0 with 8 cores loaded, 0 idle with `schedutil`. Latest sample against the fastest delivery: 177, 486, 834 and 278 us. 15 of 15 INAV tests pass on the PC.
+- **Not Verified**: absolute time from the IMU signal to the flight code; attitude against a reference; a long run.
+- **Still missing**: RC, motors, LEDs, arming and failsafe in `FlightEngine`.
+
+---
+
+### [2026-12-23] Filters Use the Measured Loop Time; IMU at 4 kHz on the E902
+- **Category**: `product-bug`
+- **Cause**: the gyro spectrum, notch and PID filters were set up for 1 kHz whatever the IMU rate was. At 4 kHz their cut-off frequencies were wrong.
+- **Fix**: `LoopRate` (`src/flight/loop_rate.hpp`) measures the sample period once, over 256 good samples, and `FlightEngine::set_loop_time()` gives it to every filter, as INAV does with the gyro loop time. MSP cycle time shows the same value. `e902_main.cpp` sets the IMU to 4 kHz.
+- **Verification Evidence**: new cases 9 and 10 in `test_pid_scaling.cpp`; with the filter time kept at 1 kHz the test fails (0.00949 against 0.00679). On the A7Z: 248 us, 4,036 samples/s, 0 missed.
+- **Not Verified**: filter effect on a vibrating airframe.
+
+---
+
+### [2026-12-23] MSP Answers What INAV Configurator 9.x Asks For
+- **Category**: `product-bug`
+- **Cause**: the port reported version 7.1.0 (the Configurator accepts 9.x only), dropped requests it did not know (the Configurator waits for an answer), and lacked the 9.x status messages.
+- **Fix** (`msp_protocol.*`, `msp_server.hpp`, `msp_transport.hpp`): version 9.1.1 and API 2.5, as the INAV source this port follows; an empty `!` frame for an unknown or refused request; status, analog, sensor status, active boxes, mixer, misc, feature, flash and GPS statistics in the layouts of INAV's `fc_msp.c`; altitude has its barometer field. Raw IMU values are the live ones.
+- **Verification Evidence**: reply sizes checked in `test_main.cpp`. On the A7Z a script sent the Configurator's connect requests over TCP and every reply had the right size. 15 of 15 INAV tests pass.
+- **Not Verified**: the Configurator program itself. Battery, load and serial ports are reported as empty; settings cannot be changed from it.

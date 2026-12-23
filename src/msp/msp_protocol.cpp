@@ -38,9 +38,9 @@ bool MspEngine::process_command(Cmd cmd,
         // ---- Identity & Handshake ----
 
         case Cmd::ApiVersion:
-            tx_frame.push_u8(2);  // MSP protocol version
+            tx_frame.push_u8(0);  // MSP protocol version (msp_protocol.h of INAV 9.1.1)
             tx_frame.push_u8(2);  // API major
-            tx_frame.push_u8(0);  // API minor
+            tx_frame.push_u8(5);  // API minor
             return true;
 
         case Cmd::FcVariant:
@@ -48,9 +48,9 @@ bool MspEngine::process_command(Cmd cmd,
             return true;
 
         case Cmd::FcVersion:
-            tx_frame.push_u8(7);  // Major
-            tx_frame.push_u8(1);  // Minor
-            tx_frame.push_u8(0);  // Patch
+            tx_frame.push_u8(9);  // INAV 9.1.1: the version this port follows, and the Configurator takes 9.x only
+            tx_frame.push_u8(1);
+            tx_frame.push_u8(1);
             return true;
 
         case Cmd::BoardInfo:
@@ -102,6 +102,105 @@ bool MspEngine::process_command(Cmd cmd,
             tx_frame.push_u8(0);    // Arming disable flags count
             return true;
 
+        // ---- INAV 9.x status, laid out as in INAV's fc_msp.c ----
+
+        case Cmd::InavStatus:
+            tx_frame.push_u16(static_cast<uint16_t>(live.cycle_time_us));
+            tx_frame.push_u16(live.i2c_error_count);
+            tx_frame.push_u16(live.sensor_flags);
+            tx_frame.push_u16(0);                       // system load: not measured
+            tx_frame.push_u8(live.profile_index);       // low nibble PID profile, high nibble battery profile
+            tx_frame.push_u32(live.inav_arming_flags);
+            tx_frame.push_u32(live.arming_flags);       // 64 box flags
+            tx_frame.push_u32(0);
+            tx_frame.push_u8(0);                        // mixer profile
+            return true;
+
+        case Cmd::ActiveBoxes:
+            tx_frame.push_u32(live.arming_flags);
+            tx_frame.push_u32(0);
+            return true;
+
+        case Cmd::SensorStatus: {
+            // hardwareSensorStatus_e: 0 none, 1 OK, 2 not detected
+            const auto seen = [&](unsigned bit) { return static_cast<uint8_t>((live.sensor_flags >> bit) & 1u); };
+            const uint8_t imu = (seen(0) != 0u) ? 1u : 2u;
+            tx_frame.push_u8(imu == 1u ? 1 : 0);        // all hardware healthy
+            tx_frame.push_u8(imu);                      // gyro
+            tx_frame.push_u8(imu);                      // accelerometer
+            tx_frame.push_u8(seen(2));                  // compass
+            tx_frame.push_u8(seen(1));                  // barometer
+            tx_frame.push_u8(seen(3));                  // GPS
+            tx_frame.push_u8(0);                        // rangefinder
+            tx_frame.push_u8(0);                        // pitot
+            tx_frame.push_u8(0);                        // optical flow
+            return true;
+        }
+
+        case Cmd::InavAnalog:
+            tx_frame.push_u8(static_cast<uint8_t>(live.vbat_cells << 4));
+            tx_frame.push_u16(static_cast<uint16_t>(live.vbat_mv / 10));
+            tx_frame.push_u16(static_cast<uint16_t>(live.current_ma / 10));
+            tx_frame.push_u32(0);                       // power
+            tx_frame.push_u32(live.mah_drawn);
+            tx_frame.push_u32(0);                       // mWh drawn
+            tx_frame.push_u32(0);                       // capacity left
+            tx_frame.push_u8(0);                        // percent left
+            tx_frame.push_u16(live.rssi);
+            return true;
+
+        case Cmd::InavMixer:
+            tx_frame.push_u8(0);                        // motor direction not inverted
+            tx_frame.push_u8(0);
+            tx_frame.push_u8(1);                        // motors stop on low throttle
+            tx_frame.push_u8(0);                        // PLATFORM_MULTIROTOR
+            tx_frame.push_u8(0);                        // flaps
+            tx_frame.push_u16(3);                       // Quad X
+            tx_frame.push_u8(4);
+            tx_frame.push_u8(0);
+            return true;
+
+        case Cmd::InavMisc:
+            tx_frame.push_u16(1500);                    // stick middle
+            tx_frame.push_u16(0);
+            tx_frame.push_u16(2000);                    // throttle limit
+            tx_frame.push_u16(1000);                    // motor stop
+            tx_frame.push_u16(1000);                    // failsafe throttle
+            tx_frame.push_u8(1);                        // GPS: UBLOX
+            tx_frame.push_u8(0);
+            tx_frame.push_u8(0);                        // SBAS
+            tx_frame.push_u8(0);                        // RSSI channel
+            tx_frame.push_u16(0);                       // declination
+            tx_frame.push_u16(0);                       // no battery meter: scale, source, cells, 4 limits
+            tx_frame.push_u8(0);
+            tx_frame.push_u8(0);
+            for (int i = 0; i < 4; ++i) tx_frame.push_u16(0);
+            for (int i = 0; i < 3; ++i) tx_frame.push_u32(0);
+            tx_frame.push_u8(0);
+            return true;
+
+        case Cmd::Feature:
+            tx_frame.push_u32(live.sensor_flags & 8u ? (1u << 7) : 0u);   // FEATURE_GPS
+            return true;
+
+        case Cmd::Name:            // no craft name
+        case Cmd::SerialConfig2:   // no port that can be configured from here
+            return true;
+
+        case Cmd::DataflashSummary:
+            tx_frame.push_u8(0);                        // no flash chip
+            for (int i = 0; i < 3; ++i) tx_frame.push_u32(0);
+            return true;
+
+        case Cmd::GpsStatistics:
+            tx_frame.push_u16(0);                       // time between messages: not measured
+            for (int i = 0; i < 3; ++i) tx_frame.push_u32(0);
+            tx_frame.push_u16(live.gps_hdop);
+            tx_frame.push_u16(live.gps_eph_cm);
+            tx_frame.push_u16(live.gps_epv_cm);
+            tx_frame.push_u8(0);
+            return true;
+
         case Cmd::RawImu:
             tx_frame.push_u16(static_cast<uint16_t>(live.accel_x));
             tx_frame.push_u16(static_cast<uint16_t>(live.accel_y));
@@ -123,6 +222,7 @@ bool MspEngine::process_command(Cmd cmd,
         case Cmd::Altitude:
             tx_frame.push_u32(static_cast<uint32_t>(live.altitude_cm));
             tx_frame.push_u16(static_cast<uint16_t>(live.vario_cms));
+            tx_frame.push_u32(0);   // barometer height: no barometer
             return true;
 
         case Cmd::Servo:

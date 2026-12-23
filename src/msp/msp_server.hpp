@@ -13,33 +13,11 @@
 
 #include "msp_protocol.hpp"
 #include "msp_transport.hpp"
+#include "abstractx/interrupt_lock.hpp"
 #include <cstdint>
 #include <atomic>
 
 namespace abstractx::msp {
-
-// Freestanding, zero-heap spinlock using std::atomic_flag (C++20)
-struct SpinLock {
-    std::atomic_flag flag = ATOMIC_FLAG_INIT;
-
-    void lock() noexcept {
-        while (flag.test_and_set(std::memory_order_acquire)) {
-#if defined(__x86_64__) || defined(_M_X64)
-            __builtin_ia32_pause();
-#endif
-        }
-    }
-
-    void unlock() noexcept {
-        flag.clear(std::memory_order_release);
-    }
-};
-
-struct SpinLockGuard {
-    SpinLock& l_;
-    explicit SpinLockGuard(SpinLock& l) noexcept : l_(l) { l_.lock(); }
-    ~SpinLockGuard() noexcept { l_.unlock(); }
-};
 
 template <MspTransport Transport>
 class MspServer {
@@ -72,7 +50,7 @@ public:
     // Update live state reference — called by flight loop with current EKF3/sensor data.
     // Preserves received RC channel overrides across telemetry ticks.
     void update_live_state(const MspLiveState& state) noexcept {
-        SpinLockGuard guard(lock_);
+        InterruptGuard guard;
         auto rc_copy = live_state_.rc_channels;
         live_state_ = state;
         live_state_.rc_channels = rc_copy;
@@ -80,7 +58,7 @@ public:
 
     // Read current 16-channel RC pulse widths (1000..2000 µs)
     [[nodiscard]] std::array<uint16_t, 16> rc_channels() const noexcept {
-        SpinLockGuard guard(const_cast<SpinLock&>(lock_));
+        InterruptGuard guard;
         return live_state_.rc_channels;
     }
 
@@ -99,7 +77,7 @@ public:
     };
 
     [[nodiscard]] RcInput rc_input(uint64_t now_ns) noexcept {
-        SpinLockGuard guard(lock_);
+        InterruptGuard guard;
         RcInput in{};
         in.channels = live_state_.rc_channels;
         if (rc_frames_ != rc_frames_dated_) {
@@ -116,7 +94,7 @@ public:
 
     // Read full live state snapshot
     [[nodiscard]] MspLiveState live_state() const noexcept {
-        SpinLockGuard guard(const_cast<SpinLock&>(lock_));
+        InterruptGuard guard;
         return live_state_;
     }
 
@@ -126,9 +104,8 @@ private:
     Transport transport_;
     MspV2FrameParser parser_;
     MspLiveState live_state_;
-    SpinLock lock_;
     uint16_t port_;
-    uint32_t rc_frames_{0};          // accepted MSP_SET_RAW_RC frames (under lock_)
+    uint32_t rc_frames_{0};          // accepted MSP_SET_RAW_RC frames (under the lock)
     uint32_t rc_frames_dated_{0};    // the count rc_last_ns_ belongs to
     uint64_t rc_last_ns_{0};
     bool rc_received_{false};
@@ -141,25 +118,28 @@ private:
             Cmd cmd = static_cast<Cmd>(parsed->command);
 
             bool handled = false;
-            {
-                SpinLockGuard guard(lock_);
+            if (cmd == Cmd::EepromWrite) {
+                // Writes a file: not under the lock the flight thread takes. It uses no live state.
+                MspLiveState unused{};
+                handled = MspEngine::process_command(cmd, parsed->payload_span(), response, unused);
+            } else {
+                InterruptGuard guard;
                 handled = MspEngine::process_command(cmd, parsed->payload_span(), response, live_state_);
                 if (handled && cmd == Cmd::SetRawRc) {
                     ++rc_frames_;
                 }
             }
 
-            if (handled) {
-                // Serialize response in same protocol version as request
-                if (parsed->is_v2) {
-                    auto wire = MspFrameSerializer::serialize_v2(response);
-                    transport_.send(std::span<const uint8_t>(wire.data.data(), wire.len));
-                } else {
-                    auto wire = MspFrameSerializer::serialize_v1(response);
-                    transport_.send(std::span<const uint8_t>(wire.data.data(), wire.len));
-                }
+            // INAV answers every request: one it does not know or refuses gets an empty '!' frame. The
+            // Configurator waits for an answer before it sends the next request.
+            if (!handled) response.payload_len = 0;
+            if (parsed->is_v2) {
+                auto wire = MspFrameSerializer::serialize_v2(response, !handled);
+                transport_.send(std::span<const uint8_t>(wire.data.data(), wire.len));
+            } else {
+                auto wire = MspFrameSerializer::serialize_v1(response, !handled);
+                transport_.send(std::span<const uint8_t>(wire.data.data(), wire.len));
             }
-            // Unknown commands are silently dropped (per MSP spec)
         }
     }
 };

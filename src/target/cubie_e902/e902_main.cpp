@@ -60,7 +60,7 @@ void send(const Tlp64& t) noexcept {
 ax::coro::Task<void> imu_task() {
     auto& timer = ax::hal::get_timer_driver();
     imu::ImuConfig cfg{};
-    cfg.odr_hz = 1000u;
+    cfg.odr_hz = 4000u;
     imu::Icm42688p dev{g_io, kImu, cfg};
     for (;;) {
         const auto init = co_await ax::coro::with_timeout(dev.init_async(), timer, kBusTimeoutUs);

@@ -4,8 +4,11 @@
  *
  * `tcmichals/inav` - Dedicated Linux Quad-Core SBC Hardware Entry Point
  *
- * Targeted at Linux Single-Board Computers (e.g. Raspberry Pi 5, Jetson Orin) with PCIe BAR hardware bridge.
- * Pins real-time flight thread to Core 3 (SCHED_FIFO 99) and I/O reactor to Core 2.
+ * One real-time thread (SCHED_FIFO 99, `--core N`, default 3) does all flight work: AbstractX's POSIX
+ * host sleeps until a packet from the co-processor, a UDP packet or a deadline is there. No polling.
+ * MSP and the blackbox logger keep their own normal-priority threads.
+ *
+ * Not connected yet: RC, motors and LEDs (they are on the FPGA). `--stats` prints one line a second.
  */
 
 #include "flight_engine_template.hpp"
@@ -21,20 +24,25 @@
 
 #include "abstractx/reactor/epoll_reactor.hpp"
 #include "abstractx/reactor/async_socket.hpp"
+#include "abstractx/reactor/async_rpmsg.hpp"
+#include "abstractx/reactor/post_ready.hpp"
+#include "abstractx/host/posix_host.hpp"
 
 
 #include <iostream>
 #include <csignal>
 #include <atomic>
-#include <thread>
-#include <chrono>
-#include <poll.h>
-#include <fcntl.h>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <span>
+#include <string_view>
 
 using namespace abstractx;
 
 static std::atomic<bool> g_system_running{true};
-static SpscTlpRing<64> g_telemetry_ring;
 static SpscTlpRing<64> g_logging_ring;
 
 static drivers::gps::GpsDriver g_gps_driver;
@@ -50,156 +58,197 @@ struct LinuxSbcTarget {
 
 static void signal_handler(int /*sig*/) {
     g_system_running.store(false, std::memory_order_relaxed);
+    posix_host::stop();
 }
 
-int main() {
+using SbcEngine = flight::FlightEngine<LinuxSbcTarget, drivers::imu::Icm42688p, drivers::baro::Dps310,
+                                       drivers::gps::GpsDriver, 4>;
+
+// All of this belongs to the flight thread.
+static reactor::EpollReactor g_reactor;
+static SbcEngine::TelemetryQueue g_flight_queue;
+
+struct SensorCount {
+    uint32_t imu{0}, compass{0}, gps{0}, baro{0};
+    uint32_t missed{0};          // IMU samples that did not come, from the gaps in their time stamps
+    uint64_t last_imu_ns{0};
+    uint32_t period_us{0};       // shortest time between two samples in this second
+    int64_t offset_ns{INT64_MAX};   // smallest (our clock - sample's clock): the fastest delivery seen
+    uint32_t worst_late_us{0};   // most a sample came later than that
+};
+static SensorCount g_count;
+
+static void count_sample(const Tlp64& t) noexcept {
+    switch (t.wire.tag) {
+        case 2: ++g_count.gps; return;
+        case 3: ++g_count.compass; return;
+        case 4: ++g_count.baro; return;
+        case 1: break;
+        default: return;
+    }
+    ++g_count.imu;
+    const uint64_t ts = t.wire.timestamp_ns;
+    if (g_count.last_imu_ns != 0u && ts > g_count.last_imu_ns) {
+        const auto gap = static_cast<uint32_t>((ts - g_count.last_imu_ns) / 1000u);
+        if (g_count.period_us == 0u || gap < g_count.period_us) g_count.period_us = std::max(gap, 1u);
+        if (gap > g_count.period_us + g_count.period_us / 2u) g_count.missed += (gap + g_count.period_us / 2u) / g_count.period_us - 1u;
+    }
+    g_count.last_imu_ns = ts;
+    const int64_t offset = static_cast<int64_t>(hal::get_timer_driver().get_time_us() * 1000u) - static_cast<int64_t>(ts);
+    g_count.offset_ns = std::min(g_count.offset_ns, offset);
+    g_count.worst_late_us = std::max(g_count.worst_late_us, static_cast<uint32_t>((offset - g_count.offset_ns) / 1000));
+}
+
+// Whole TLPs from one message into the flight loop's queue; waits for room, so nothing is dropped here.
+static coro::Task<void> deliver(std::span<const uint8_t> data) {
+    for (size_t off = 0; off + sizeof(asp_tlp64_t) <= data.size(); off += sizeof(asp_tlp64_t)) {
+        Tlp64 tlp{};
+        std::memcpy(&tlp.wire, data.data() + off, sizeof(asp_tlp64_t));
+        count_sample(tlp);
+        (void)co_await g_flight_queue.push(tlp);
+    }
+}
+
+// The co-processor's packets. It may start later than we do, or restart: open the device again.
+static coro::Task<void> rpmsg_task() {
+    std::array<uint8_t, 512> buf{};
+    for (;;) {
+        reactor::AsyncRpmsgEndpoint link{g_reactor};
+        // The co-processor's channel; a board whose image already made the device has /dev/rpmsg0
+        if (link.open_channel("abstractx-tlp", 1024u) || link.open("/dev/rpmsg0")) {
+            constexpr std::array<uint8_t, 4> hello{'h', 'e', 'l', 'o'};
+            (void)co_await link.send_async(hello);
+            std::puts("[INAV SBC] co-processor connected");
+            for (;;) {
+                const ssize_t n = co_await link.recv_async(buf);
+                if (n > 0) {
+                    co_await deliver(std::span<const uint8_t>(buf.data(), static_cast<size_t>(n)));
+                } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
+                    break;
+                }
+            }
+            std::puts("[INAV SBC] co-processor lost");
+        }
+        (void)co_await hal::get_timer_driver().sleep_ms_async(500u);
+    }
+}
+
+// Bench input: single TLPs on UDP 9870, from this machine only.
+static coro::Task<void> udp_task() {
+    reactor::AsyncUdpSocket sock{g_reactor};
+    if (!sock.bind(9870, "127.0.0.1")) co_return;
+    std::array<uint8_t, 512> buf{};
+    for (;;) {
+        const ssize_t n = co_await sock.recv_async(buf);
+        if (n == static_cast<ssize_t>(sizeof(asp_tlp64_t))) {
+            co_await deliver(std::span<const uint8_t>(buf.data(), static_cast<size_t>(n)));
+        } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
+            co_return;
+        }
+    }
+}
+
+// What the Configurator shows, 50 times a second
+static coro::Task<void> msp_state_task(const SbcEngine& engine) {
+    for (;;) {
+        (void)co_await hal::get_timer_driver().sleep_ms_async(20u);
+        const auto& angles = engine.ahrs_imu().angles();
+        const auto& pos = engine.pos_estimator().state();
+        const auto& gps = g_gps_driver.latest_sample();
+        auto& live = g_msp_live_state;
+        live.roll_decideg = angles.roll_decideg;
+        live.pitch_decideg = angles.pitch_decideg;
+        live.yaw_deg = static_cast<int16_t>(angles.yaw_deg);
+        live.altitude_cm = static_cast<int32_t>(-pos.pos_d_m * 100.0f);
+        live.vario_cms = static_cast<int16_t>(-pos.vel_d_m_s * 100.0f);
+        live.cycle_time_us = engine.loop_time_us();
+        // INAV's MSP_STATUS sensor bits: 0 acc, 1 baro, 2 compass, 3 GPS
+        live.sensor_flags = static_cast<uint16_t>((g_count.imu != 0u ? 1u : 0u) | (g_count.baro != 0u ? 2u : 0u) |
+                                                  (g_count.compass != 0u ? 4u : 0u) | (g_count.gps != 0u ? 8u : 0u));
+        const auto raw = [](float v) { return static_cast<int16_t>(std::lrintf(std::clamp(v, -32767.0f, 32767.0f))); };
+        const auto& acc = engine.accel_g();
+        const auto& gyro = engine.gyro_dps();
+        const auto& mag = engine.mag_mgauss();
+        live.accel_x = raw(acc.roll * 512.0f);   // MSP_RAW_IMU: 512 = 1 g, gyro in deg/s
+        live.accel_y = raw(acc.pitch * 512.0f);
+        live.accel_z = raw(acc.yaw * 512.0f);
+        live.gyro_x = raw(gyro.roll);
+        live.gyro_y = raw(gyro.pitch);
+        live.gyro_z = raw(gyro.yaw);
+        live.mag_x = raw(mag.x);
+        live.mag_y = raw(mag.y);
+        live.mag_z = raw(mag.z);
+        live.inav_arming_flags = 1u << 18;       // ARMING_DISABLED_RC_LINK: no receiver here yet, never armed
+        live.gps_lat = gps.latitude_1e7;
+        live.gps_lon = gps.longitude_1e7;
+        live.gps_alt_m = static_cast<int16_t>(gps.altitude_cm / 100);
+        live.gps_speed_cms = static_cast<uint16_t>(std::hypot(static_cast<float>(gps.vel_n_cms), static_cast<float>(gps.vel_e_cms)));
+        live.gps_ground_course = gps.ground_course_decideg;
+        live.gps_num_sats = gps.num_sats;
+        live.gps_fix = gps.fix_type == drivers::gps::GpsFixType::Fix3D ? 2 : (gps.fix_type == drivers::gps::GpsFixType::Fix2D ? 1 : 0);
+        live.gps_hdop = gps.hdop_centi;
+        live.gps_eph_cm = gps.eph_cm;
+        live.gps_epv_cm = gps.epv_cm;
+        g_msp_server.update_live_state(live);
+    }
+}
+
+static coro::Task<void> stats_task(const SbcEngine& engine) {
+    SensorCount last{};
+    for (;;) {
+        (void)co_await hal::get_timer_driver().sleep_ms_async(1000u);
+        const auto& a = engine.ahrs_imu().angles();
+        const auto& gps = g_gps_driver.latest_sample();
+        std::printf("imu %u/s missed %u loop %u us worst late %u us | compass %u/s | gps %u/s sats %u | roll %.1f pitch %.1f yaw %.1f\n",
+                    g_count.imu - last.imu, g_count.missed - last.missed, engine.loop_time_us(), g_count.worst_late_us,
+                    g_count.compass - last.compass, g_count.gps - last.gps, static_cast<unsigned>(gps.num_sats),
+                    static_cast<double>(a.roll_deg), static_cast<double>(a.pitch_deg), static_cast<double>(a.yaw_deg));
+        std::fflush(stdout);
+        last = g_count;
+        g_count.worst_late_us = 0u;
+    }
+}
+
+int main(int argc, char** argv) {
+    uint32_t core = 3;
+    bool stats = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg{argv[i]};
+        if (arg == "--stats") stats = true;
+        else if (arg == "--core" && i + 1 < argc) core = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+    }
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 
-    // Harden Real-Time Flight Loop on Core 3 (Priority 99, SCHED_FIFO, mlockall)
-    target::sitl::LinuxRtHardener::harden_single_realtime_core(3);
-    target::sitl::LinuxRtHardener::lock_process_memory();
-
-    // 1. Config Registry Load
-
     ConfigRegistry::load_from_file("config.bin");
 
-    // 2. Start MSP TCP Server (TCP 5760)
-    g_msp_server.start();
-
-    // 3. Start Blackbox Logger Thread (Core 0)
+    // The MSP and logger threads start first: a thread inherits the core and priority of its creator.
+    if (!g_msp_server.start()) std::cerr << "Error: MSP server not started on TCP 5760\n";
     g_blackbox_logger.start(g_logging_ring, "blackbox");
 
-    // 4. Start Hardware TLP Telemetry Ingestion Receiver (VirtIO RPMsg /dev/rpmsg0 + UDP 9870)
-    std::thread tlp_receiver([&]() {
-        int rpmsg_fd = ::open("/dev/rpmsg0", O_RDWR | O_NONBLOCK);
-        if (rpmsg_fd >= 0) {
-            const char hello[] = "helo";
-            (void)::write(rpmsg_fd, hello, 4);
-            std::cout << "[INAV SBC] Connected directly to XuanTie E906 VirtIO RPMsg (/dev/rpmsg0)\n";
-        }
+    target::sitl::LinuxRtHardener::harden_single_realtime_core(core);
+    target::sitl::LinuxRtHardener::lock_process_memory();
 
-        int sock = socket(AF_INET, SOCK_DGRAM, 0);
-        if (sock >= 0) {
-            sockaddr_in addr{};
-            addr.sin_family = AF_INET;
-            addr.sin_addr.s_addr = INADDR_ANY;
-            addr.sin_port = htons(9870);
-            int opt = 1;
-            setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-            bind(sock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
-        }
-
-        std::array<pollfd, 2> pfds{};
-        int nfds = 0;
-        int rpmsg_idx = -1;
-        int sock_idx = -1;
-
-        if (rpmsg_fd >= 0) {
-            rpmsg_idx = nfds;
-            pfds[nfds].fd = rpmsg_fd;
-            pfds[nfds].events = POLLIN;
-            nfds++;
-        }
-        if (sock >= 0) {
-            sock_idx = nfds;
-            pfds[nfds].fd = sock;
-            pfds[nfds].events = POLLIN;
-            nfds++;
-        }
-
-        uint8_t buf[512];
-        while (g_system_running.load(std::memory_order_relaxed)) {
-            if (nfds == 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                continue;
-            }
-            int ret = poll(pfds.data(), static_cast<nfds_t>(nfds), 50);
-            if (ret <= 0) continue;
-
-            // 1. Direct VirtIO RPMsg packets from XuanTie E906 Co-Processor
-            if (rpmsg_idx >= 0 && (pfds[rpmsg_idx].revents & POLLIN)) {
-                ssize_t n = ::read(rpmsg_fd, buf, sizeof(buf));
-                if (n > 0 && (n % 64 == 0)) {
-                    for (ssize_t off = 0; off < n; off += 64) {
-                        Tlp64 tlp{};
-                        std::memcpy(&tlp.wire, &buf[off], sizeof(asp_tlp64_t));
-                        (void)g_telemetry_ring.push(tlp);
-                    }
-                }
-            }
-
-            // 2. UDP 9870 fallback packets (SITL simulation / bench)
-            if (sock_idx >= 0 && (pfds[sock_idx].revents & POLLIN)) {
-                ssize_t n = recv(sock, buf, sizeof(buf), 0);
-                if (n == static_cast<ssize_t>(sizeof(asp_tlp64_t))) {
-                    Tlp64 tlp{};
-                    std::memcpy(&tlp.wire, buf, sizeof(asp_tlp64_t));
-                    (void)g_telemetry_ring.push(tlp);
-                }
-            }
-        }
-
-        if (rpmsg_fd >= 0) ::close(rpmsg_fd);
-        if (sock >= 0) ::close(sock);
-    });
-
-    std::cout << "Linux SBC Flight Engine Running (PCIe BAR + SCHED_FIFO Core 3).\n";
-
+    abstractx::Config ax_cfg{};
+    ax_cfg.trace.status_period_ms = 0;
     LinuxSbcTarget sbc_target{};
-    flight::FlightEngine<
-        LinuxSbcTarget,
-        drivers::imu::Icm42688p,
-        drivers::baro::Dps310,
-        drivers::gps::GpsDriver,
-        4
-    > sbc_engine{sbc_target, g_gps_driver};
-
-    // The flight loop is a task on AbstractX's runtime: spawned once, then the runtime is stepped.
-    // The receiver thread fills g_telemetry_ring; this thread moves the packets into the loop's queue.
-    static decltype(sbc_engine)::TelemetryQueue telemetry_queue{};
-    if (!abstractx::spawn(sbc_engine.run_loop(telemetry_queue, g_logging_ring), "flight")) {
-        std::cerr << "Error: Failed to spawn the flight loop\n";
-        g_system_running.store(false, std::memory_order_relaxed);
+    static SbcEngine engine{sbc_target, g_gps_driver};
+    const bool started = abstractx::init(ax_cfg) &&
+                         posix_host::watch(g_reactor.fd(), &reactor::post_ready, &g_reactor) &&
+                         abstractx::spawn(engine.run_loop(g_flight_queue, g_logging_ring), "flight") &&
+                         abstractx::spawn(rpmsg_task(), "rpmsg") && abstractx::spawn(udp_task(), "udp") &&
+                         abstractx::spawn(msp_state_task(engine), "msp state") &&
+                         (!stats || abstractx::spawn(stats_task(engine), "stats"));
+    if (started) {
+        std::cout << "Linux SBC flight engine on core " << core << ". No RC and no motor output yet.\n" << std::flush;
+        if (g_system_running.load(std::memory_order_relaxed)) posix_host::run();
+    } else {
+        std::cerr << "Error: AbstractX or a task did not start\n";
     }
 
-    while (g_system_running.load(std::memory_order_relaxed)) {
-        (void)flight::feed_telemetry(g_telemetry_ring, telemetry_queue);
-        (void)abstractx::step();
-
-        // Feed MSP live state each flight loop cycle
-        const auto& ahrs_angles = sbc_engine.ahrs_imu().angles();
-        const auto& pos_state = sbc_engine.pos_estimator().state();
-        const auto& gps_sample = g_gps_driver.latest_sample();
-
-        g_msp_live_state.roll_decideg  = ahrs_angles.roll_decideg;
-        g_msp_live_state.pitch_decideg = ahrs_angles.pitch_decideg;
-        g_msp_live_state.yaw_deg       = static_cast<int16_t>(ahrs_angles.yaw_deg);
-        g_msp_live_state.altitude_cm   = static_cast<int32_t>(-pos_state.pos_d_m * 100.0f);
-        g_msp_live_state.vario_cms     = static_cast<int16_t>(-pos_state.vel_d_m_s * 100.0f);
-        g_msp_live_state.cycle_time_us = 1000;
-        g_msp_live_state.sensor_flags  = 0x31; // ACC | BARO | GPS
-
-        g_msp_live_state.gps_lat       = gps_sample.latitude_1e7;
-        g_msp_live_state.gps_lon       = gps_sample.longitude_1e7;
-        g_msp_live_state.gps_alt_m     = static_cast<int16_t>(gps_sample.altitude_cm / 100);
-        g_msp_live_state.gps_speed_cms = static_cast<uint16_t>(gps_sample.vel_n_cms);
-        g_msp_live_state.gps_ground_course = gps_sample.ground_course_decideg;
-        g_msp_live_state.gps_num_sats  = gps_sample.num_sats;
-        g_msp_live_state.gps_fix       = (gps_sample.fix_type != drivers::gps::GpsFixType::NoFix) ? 1 : 0;
-
-        g_msp_server.update_live_state(g_msp_live_state);
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-
-    sbc_engine.stop();
+    engine.stop();
     g_msp_server.stop();
     g_blackbox_logger.stop();
-    if (tlp_receiver.joinable()) {
-        tlp_receiver.join();
-    }
-
-    std::cout << "Linux SBC Flight Engine Stopped Cleanly.\n";
-    return 0;
+    std::cout << "Linux SBC Flight Engine Stopped.\n";
+    return started ? 0 : 1;
 }

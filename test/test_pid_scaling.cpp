@@ -16,15 +16,23 @@
  *  7. PT2 100 Hz at 1 kHz: k = w / (w + 1), w = 2 pi * 100 * 1.553773974 * 0.001 = 0.976265,
  *     k = 0.493995, first output of a unit step = k^2 = 0.244031
  *  8. PT2 and PT3 pass a sine at their cutoff with amplitude 0.7071 (-3 dB)
+ *  9. D with a 100 Hz filter, gyro sine of 1 deg/s at 100 Hz: 628.3 * 0.7071 * 30 * 0.000529 / 1000
+ *     = 0.00705 in continuous time. In steps, slope 2 sin(w/2) / dt and gain k / |1 - (1 - k) e^-jw| with
+ *     w = 2 pi 100 dt, k = w / (1 + w): 0.00679 at 4 kHz, 0.00692 at 8 kHz; at 1 kHz 0.00611, and the
+ *     highest of its 10 steps a period is 0.951 of that, 0.00581. Filters set up for 1 kHz give 0.0095 at 4 kHz.
+ * 10. LoopRate finds the period of the IMU samples
  */
 #undef NDEBUG
+#include "flight/loop_rate.hpp"
 #include "flight/mixer.hpp"
 #include "flight/pid.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 using namespace abstractx::flight;
 
@@ -146,6 +154,40 @@ int main(int argc, char** argv) {
         assert(near(g2, 0.7071f, 0.01f) && near(g3, 0.7071f, 0.01f));
         std::printf("[+] 8 gain at the cutoff: PT2 %.4f, PT3 %.4f\n", static_cast<double>(g2), static_cast<double>(g3));
     }
+    // 9
+    for (const auto& [dt, want] : {std::pair{0.001f, 0.00581f}, {0.00025f, 0.00679f}, {0.000125f, 0.00692f}}) {
+        PidConfig c = bare();
+        c.kd = Axis3f{30.0f, 0.0f, 0.0f};
+        c.d_min = c.kd;
+        c.d_max = c.kd;
+        c.dterm_lpf1_hz = 100.0f;
+        PidController pid{c};
+        pid.set_loop_time(dt);
+        const int steps = static_cast<int>(0.2f / dt);
+        float peak = 0.0f;
+        for (int i = 0; i < steps; ++i) {
+            const float gyro = std::sin(2.0f * PI_F * 100.0f * dt * static_cast<float>(i));
+            const PidState s = pid.update(Axis3f{}, Axis3f{gyro, 0.0f, 0.0f}, 0.0f, dt);
+            if (i > steps / 2) peak = std::max(peak, std::fabs(s.d_out[0]));
+        }
+        std::printf("[+] 9 D at 100 Hz, loop %.0f us: %.5f\n", static_cast<double>(dt * 1e6f), static_cast<double>(peak));
+        assert(near(peak, want, 0.00012f) && "a 100 Hz filter is a 100 Hz filter at every loop rate");
+    }
+    // 10
+    for (const uint64_t period_ns : {1000000ull, 247800ull, 125000ull}) {
+        LoopRate rate{};
+        uint64_t t = 5000000000ull;
+        int found = 0;
+        for (int i = 0; i < 1000; ++i) {
+            t += (i == 100) ? 2u * period_ns : period_ns;            // one sample missing on the way
+            const uint64_t jitter = (i % 3 == 0) ? period_ns / 10u : 0u;
+            if (rate.add(t + jitter)) found = i;
+        }
+        const auto want = static_cast<uint32_t>((period_ns + 500u) / 1000u);
+        assert(rate.known() && found > 300 && "measured over a run without a missing sample");
+        assert(rate.period_us() + 1u >= want && rate.period_us() <= want + 1u);
+    }
+    std::puts("[+] 10 loop time measured at 1, 4 and 8 kHz, not from a run with a missing sample");
     std::puts("test_pid_scaling: PASS");
     return 0;
 }

@@ -208,7 +208,29 @@ void test_serial_protocols() {
     msp::MspLiveState live_state{};
     assert(msp::MspEngine::process_command(msp::Cmd::ApiVersion, {}, tx_frame, live_state));
     assert(tx_frame.payload_len == 3);
-    assert(tx_frame.payload[0] == 2); // MSP API version
+    assert(tx_frame.payload[0] == 0); // MSP_PROTOCOL_VERSION of INAV 9.1.1
+    assert(tx_frame.payload[1] == 2 && tx_frame.payload[2] == 5); // API 2.5
+    {
+        // Reply sizes the Configurator 9.x reads, from INAV 9.1.1's fc_msp.c
+        struct Layout { msp::Cmd cmd; size_t len; };
+        constexpr Layout layouts[] = {
+            {msp::Cmd::InavStatus, 22}, {msp::Cmd::ActiveBoxes, 8}, {msp::Cmd::SensorStatus, 9},
+            {msp::Cmd::InavAnalog, 24}, {msp::Cmd::InavMixer, 9}, {msp::Cmd::InavMisc, 41},
+            {msp::Cmd::Feature, 4}, {msp::Cmd::DataflashSummary, 13}, {msp::Cmd::Altitude, 10},
+            {msp::Cmd::RawGps, 18}, {msp::Cmd::RawImu, 18}, {msp::Cmd::GpsStatistics, 21},
+        };
+        for (const auto& l : layouts) {
+            auto reply = tx_frame;
+            reply.payload_len = 0;
+            assert(msp::MspEngine::process_command(l.cmd, {}, reply, live_state));
+            assert(reply.payload_len == l.len);
+        }
+        auto refused = tx_frame;
+        refused.payload_len = 0;
+        assert(!msp::MspEngine::process_command(static_cast<msp::Cmd>(0x7777), {}, refused, live_state));
+        assert(msp::MspFrameSerializer::serialize_v1(refused, true).data[2] == '!');
+        assert(msp::MspFrameSerializer::serialize_v2(refused, true).data[2] == '!');
+    }
 
     // Test MSP v1 Serializer & Parser round-trip
     auto v1_wire = msp::MspFrameSerializer::serialize_v1(tx_frame);

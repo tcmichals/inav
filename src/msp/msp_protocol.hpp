@@ -37,6 +37,9 @@ enum class Cmd : uint16_t {
     FcVersion    = 3,
     BoardInfo    = 4,
     BuildInfo    = 5,
+    Name         = 10,
+    Feature      = 36,
+    DataflashSummary = 70,
 
     // Status & Sensor Data
     Status       = 101,
@@ -54,7 +57,10 @@ enum class Cmd : uint16_t {
     Misc         = 114,
     BoxNames     = 116,
     BoxIds       = 119,
+    ActiveBoxes  = 113,
     StatusEx     = 150,
+    SensorStatus = 151,
+    GpsStatistics = 166,
     Uid          = 160,
 
     // Write Commands
@@ -67,6 +73,13 @@ enum class Cmd : uint16_t {
     SetMotor       = 214, // Set isolated bench motor PWM test outputs
     Set4WayIf      = 245,
     EepromWrite    = 250, // Save config to flash memory
+
+    // MSP2: what the Configurator 9.x asks for when it connects and on its status bar
+    SerialConfig2  = 0x1009, // MSP2_COMMON_SERIAL_CONFIG
+    InavStatus     = 0x2000,
+    InavAnalog     = 0x2002,
+    InavMisc       = 0x2003,
+    InavMixer      = 0x2010,
 
     // MSP2 INAV Commands
     EzTuneGet      = 0x2405, // MSP2_COMMON_GET_EZ_TUNE
@@ -115,7 +128,8 @@ struct MspLiveState {
     uint32_t cycle_time_us{1000};
     uint16_t i2c_error_count{0};
     uint16_t sensor_flags{0x31}; // ACC | BARO | GPS
-    uint32_t arming_flags{0};
+    uint32_t arming_flags{0};            // box flags in MSP_STATUS: bit 0 = armed
+    uint32_t inav_arming_flags{0};       // armingFlags of INAV's runtime_config.h, for MSP2_INAV_STATUS
     uint8_t  profile_index{0};
 
     // Power
@@ -138,6 +152,8 @@ struct MspLiveState {
     uint16_t gps_speed_cms{0};
     uint16_t gps_ground_course{0};
     uint16_t gps_hdop{9900};
+    uint16_t gps_eph_cm{0};
+    uint16_t gps_epv_cm{0};
 };
 
 // ---------------------------------------------------------------------------

@@ -22,6 +22,7 @@
 #include "attitude.hpp"
 #include "pos_estimator.hpp"
 #include "gyro_analyse.hpp"
+#include "loop_rate.hpp"
 #include "pid.hpp"
 #include "navigation.hpp"
 #include "mixer.hpp"
@@ -81,8 +82,8 @@ public:
     coro::Task<void> run_loop(TelemetryQueue& telemetry, SpscTlpRing<64>& logging_ring) {
         ahrs_imu_.reset();
         pos_estimator_.reset();
-        gyro_spectral_.init(100, 1000);
-        dynamic_notch_.init(0.001f);
+        loop_rate_.reset();
+        set_loop_time(1000u);
         nav_engine_.set_home(37.7749f, -122.4194f, 1000.0f);
         nav_engine_.set_mode(NavMode::ReturnToHome);
         wind_estimator_.init();
@@ -161,6 +162,7 @@ public:
                     const float measured = static_cast<float>(imu.timestamp_ns - last_imu_timestamp_ns_) * 1e-9f;
                     if (measured <= 0.1f) dt_s = measured;
                 }
+                if (loop_rate_.add(imu.timestamp_ns)) set_loop_time(loop_rate_.period_us());
                 last_imu_timestamp_ns_ = imu.timestamp_ns;
 
                 // 2. Dynamic Gyro Notch Spectral Analysis (INAV gyroanalyse.c)
@@ -191,6 +193,9 @@ public:
                     imu.accel_g[1],
                     imu.accel_g[2]
                 };
+
+                last_accel_g_ = accel_g;
+                last_gyro_dps_ = notch_filtered_gyro;
 
                 // 3. INAV AHRS IMU State Estimation with Mag Fusion (INAV imu.c)
                 Vector3f accel_v{accel_g.roll, accel_g.pitch, accel_g.yaw};
@@ -257,13 +262,27 @@ public:
     [[nodiscard]] const NavigationEngine& nav_engine() const noexcept { return nav_engine_; }
     [[nodiscard]] const Axis3f& last_rate_setpoint() const noexcept { return last_rate_setpoint_; }
 
+    [[nodiscard]] const Axis3f& accel_g() const noexcept { return last_accel_g_; }
+    [[nodiscard]] const Axis3f& gyro_dps() const noexcept { return last_gyro_dps_; }
+    [[nodiscard]] const Vector3f& mag_mgauss() const noexcept { return latest_mag_bf_; }
+    [[nodiscard]] uint32_t loop_time_us() const noexcept { return loop_rate_.period_us(); }
+
 private:
+    // INAV gives every filter the gyro loop time. Here it is the IMU's sample time, measured.
+    void set_loop_time(uint32_t period_us) noexcept {
+        const float dt_s = static_cast<float>(period_us) * 1e-6f;
+        gyro_spectral_.init(100, period_us);
+        dynamic_notch_.init(dt_s);
+        pid_controller_.set_loop_time(dt_s);
+    }
+
     TargetPlatform& target_;
     GpsDriver& gps_driver_;
     bool system_running_{true};
 
     InavImu ahrs_imu_{};
     InavPosEstimator pos_estimator_{};
+    LoopRate loop_rate_{};
     GyroSpectralAnalyzer gyro_spectral_{};
     DynamicGyroNotchBank dynamic_notch_{};
     PidController pid_controller_{};
@@ -278,6 +297,8 @@ private:
     bool has_airspeed_{false};
     uint64_t last_imu_timestamp_ns_{0};
     Axis3f last_rate_setpoint_{};
+    Axis3f last_accel_g_{};
+    Axis3f last_gyro_dps_{};
 };
 
 // Moves the packets waiting in a ring that another thread or core fills into the flight loop's

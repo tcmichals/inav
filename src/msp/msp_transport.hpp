@@ -292,11 +292,11 @@ class MspFrameSerializer {
 public:
     // Serialize MSP v1 response: $M> <len> <cmd> <payload...> <xor_checksum>
     template <typename Frame>
-    static MspV1WireFrame serialize_v1(const Frame& frame) noexcept {
+    static MspV1WireFrame serialize_v1(const Frame& frame, bool refused = false) noexcept {
         MspV1WireFrame wire{};
         wire.data[0] = '$';
         wire.data[1] = 'M';
-        wire.data[2] = '>';
+        wire.data[2] = refused ? '!' : '>';   // '!': INAV's answer to a request it does not know or refuses
         wire.data[3] = static_cast<uint8_t>(frame.payload_len);
         wire.data[4] = static_cast<uint8_t>(frame.command);
 
@@ -312,11 +312,11 @@ public:
 
     // Serialize MSP v2 response: $X> <flag> <cmd16> <len16> <payload...> <crc8>
     template <typename Frame>
-    static MspV2WireFrame serialize_v2(const Frame& frame) noexcept {
+    static MspV2WireFrame serialize_v2(const Frame& frame, bool refused = false) noexcept {
         MspV2WireFrame wire{};
         wire.data[0] = '$';
         wire.data[1] = 'X';
-        wire.data[2] = '>';
+        wire.data[2] = refused ? '!' : '>';
 
         // Fields after header are CRC'd
         wire.data[3] = frame.flag;                                          // flag

@@ -210,6 +210,7 @@ int main(int argc, char** argv) {
             ts += 2000000ULL;
             feed(imu_tlp(0.0f, 0.0f, 1.2f, 0.0f, ts));
         }
+        assert(engine.loop_time_us() == 2000u && "the filters get the measured sample time");
         // 500 samples x 2 ms = 1 s of 1.96133 m/s^2
         const float speed = std::fabs(engine.pos_estimator().state().vel_d_m_s);
         assert(near(speed, 1.9613f, 0.03f) && "the step is the 2 ms between the samples");
