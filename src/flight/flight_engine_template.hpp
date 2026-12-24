@@ -23,11 +23,10 @@
 #include "pos_estimator.hpp"
 #include "gyro_analyse.hpp"
 #include "loop_rate.hpp"
-#include "pid.hpp"
-#include "navigation.hpp"
-#include "mixer.hpp"
-#include "failsafe.hpp"
-#include "arming_checker.hpp"
+#include "flight_control.hpp"
+#include "rc_tlp.hpp"
+#include "sensors/sensor_calibration.hpp"
+#include "abstractx/hal/platform.hpp"
 #include "ez_tune.hpp"
 #include "wind_estimator.hpp"
 #include <concepts>
@@ -84,8 +83,6 @@ public:
         pos_estimator_.reset();
         loop_rate_.reset();
         set_loop_time(1000u);
-        nav_engine_.set_home(37.7749f, -122.4194f, 1000.0f);
-        nav_engine_.set_mode(NavMode::ReturnToHome);
         wind_estimator_.init();
 
         // Execute INAV EZ-Tune Initialization (fc_init.c:524)
@@ -102,6 +99,16 @@ public:
                 const uint8_t tlp_type = tlp.wire.type;
                 const uint8_t tag = tlp.tag();
                 const bool is_stream = (tlp_type == ASP_TLP_TYPE_DMA_STREAM) || (tlp.channel() == Channel::Telemetry);
+
+                // RC channels (Tag 6). A packet with a bad pulse is no packet: the link then goes stale.
+                if (is_stream && tag == drivers::rc::kRcSampleTag) {
+                    if (drivers::rc::rc_from_tlp(tlp, rc_channels_)) {
+                        rc_received_ = true;
+                        rc_last_ns_ = now_ns_;
+                    }
+                    (void)logging_ring.push(tlp);
+                    continue;
+                }
 
                 // Event-Driven Barometer Altitude Correction (Asynchronous I2C DMA completion or Tag 4)
                 if (bar_id == bar::BaroBase || (is_stream && tag == 4)) {
@@ -158,17 +165,33 @@ public:
                 // Step time from the sample's own timestamp. The first sample, a timestamp that
                 // does not advance and a gap over 0.1 s use the nominal 1 ms.
                 float dt_s = 0.001f;
+                uint64_t step_ns = 1000000u;
                 if (last_imu_timestamp_ns_ != 0u && imu.timestamp_ns > last_imu_timestamp_ns_) {
+                    step_ns = imu.timestamp_ns - last_imu_timestamp_ns_;
                     const float measured = static_cast<float>(imu.timestamp_ns - last_imu_timestamp_ns_) * 1e-9f;
                     if (measured <= 0.1f) dt_s = measured;
                 }
-                if (loop_rate_.add(imu.timestamp_ns)) set_loop_time(loop_rate_.period_us());
+                now_ns_ += step_ns;   // the engine's time, for the age of the RC and the failsafe delays
+                if (loop_rate_.add(imu.timestamp_ns)) {
+                    set_loop_time(loop_rate_.period_us());
+                    start_gyro_calibration(loop_rate_.period_us());
+                }
                 last_imu_timestamp_ns_ = imu.timestamp_ns;
 
+                // Gyro zero at start-up, as INAV (sensors/gyro.c): 2 s at rest, again if it moved. Until it
+                // is known the rates are 0 and arming is refused.
+                if (loop_rate_.known() && !gyro_ready_) {
+                    gyro_ready_ = gyro_zero_.update_gyro_calibration(
+                        Axis3f{imu.gyro_deg_s[0], imu.gyro_deg_s[1], imu.gyro_deg_s[2]});
+                }
+                const Axis3f gyro_dps = gyro_ready_
+                    ? gyro_zero_.calibrate_gyro(Axis3f{imu.gyro_deg_s[0], imu.gyro_deg_s[1], imu.gyro_deg_s[2]}, imu.temperature_c)
+                    : Axis3f{};
+
                 // 2. Dynamic Gyro Notch Spectral Analysis (INAV gyroanalyse.c)
-                gyro_spectral_.push(0, imu.gyro_deg_s[0]);
-                gyro_spectral_.push(1, imu.gyro_deg_s[1]);
-                gyro_spectral_.push(2, imu.gyro_deg_s[2]);
+                gyro_spectral_.push(0, gyro_dps.roll);
+                gyro_spectral_.push(1, gyro_dps.pitch);
+                gyro_spectral_.push(2, gyro_dps.yaw);
                 gyro_spectral_.update();
 
                 if (gyro_spectral_.has_filter_update()) {
@@ -183,9 +206,9 @@ public:
 
                 // Filter Gyro through Dynamic Notch
                 Axis3f notch_filtered_gyro{
-                    dynamic_notch_.apply(0, imu.gyro_deg_s[0]),
-                    dynamic_notch_.apply(1, imu.gyro_deg_s[1]),
-                    dynamic_notch_.apply(2, imu.gyro_deg_s[2])
+                    dynamic_notch_.apply(0, gyro_dps.roll),
+                    dynamic_notch_.apply(1, gyro_dps.pitch),
+                    dynamic_notch_.apply(2, gyro_dps.yaw)
                 };
 
                 Axis3f accel_g{
@@ -210,44 +233,28 @@ public:
                 // Inertial Accel Prediction
                 pos_estimator_.predict_imu(accel_g, ahrs_imu_, dt_s);
 
-                // 5. INAV 3D Autonomous Guidance (INAV navigation.c)
                 const auto& est_state = pos_estimator_.state();
-                NavState nav_state{};
-                nav_state.pos_x_m = est_state.pos_n_m;
-                nav_state.pos_y_m = est_state.pos_e_m;
-                nav_state.pos_z_m = est_state.pos_d_m;
-                nav_state.vel_x_m_s = est_state.vel_n_m_s;
-                nav_state.vel_y_m_s = est_state.vel_e_m_s;
-                nav_state.vel_z_m_s = est_state.vel_d_m_s;
-                nav_state.mode = NavMode::ReturnToHome;
-                nav_state.home_set = true;
-
-                NavCommand nav_cmd = nav_engine_.update(nav_state, dt_s);
 
                 // Wind Velocity Estimation (INAV wind_estimator.c)
-                (void)wind_estimator_.update(
-                    nav_state.vel_x_m_s,
-                    nav_state.vel_y_m_s,
-                    attitude.yaw_deg,
-                    latest_airspeed_m_s_,
-                    has_airspeed_,
-                    dt_s
-                );
+                (void)wind_estimator_.update(est_state.vel_n_m_s, est_state.vel_e_m_s, attitude.yaw_deg,
+                                             latest_airspeed_m_s_, has_airspeed_, dt_s);
 
-                // 6. Rate Control & PID Dynamics (INAV pid.c)
-                // The navigation engine gives target ANGLES. The angle loop makes the rate setpoint:
-                // level gain x (target angle - attitude), limited (PidController, pid.hpp).
-                const Axis3f target_rates = pid_controller_.calculate_angle_mode_rates(
-                    Axis3f{nav_cmd.target_roll_deg, nav_cmd.target_pitch_deg, 0.0f},
-                    Axis3f{attitude.roll_deg, attitude.pitch_deg, attitude.yaw_deg},
-                    nav_cmd.target_yaw_rate_deg_s);
-                last_rate_setpoint_ = target_rates;
-
-                PidState pid_out = pid_controller_.update(target_rates, notch_filtered_gyro, 0.5f, dt_s);
-
-                // 7. Motor Mixing & DShot Telemetry Output (INAV mixer.c)
-                // The mixer result is not sent to any motor: this engine has no arming and no failsafe.
-                (void)quad_mixer_.mix(0.5f, pid_out);
+                // 6. RC, arming, failsafe, flight mode, PID and mixer (flight_control.hpp). Nothing sends
+                // output_.motors to an ESC yet.
+                ControlInput in{};
+                in.rc = rc_channels_;
+                in.rc_fresh = rc_received_ && now_ns_ - rc_last_ns_ <= FlightControl::kRcMaxAgeNs;
+                in.now_ns = now_ns_;
+                in.dt_s = dt_s;
+                in.attitude = attitude;
+                in.gyro_dps = notch_filtered_gyro;
+                in.pos_ned_m = {est_state.pos_n_m, est_state.pos_e_m, est_state.pos_d_m};
+                in.vel_ned_m_s = {est_state.vel_n_m_s, est_state.vel_e_m_s, est_state.vel_d_m_s};
+                in.gps_healthy = est_state.gps_healthy;
+                in.height_ok = est_state.height_healthy;
+                in.calibrating = !gyro_ready_;
+                output_ = control_.step(in);
+                ++imu_samples_;
                 (void)logging_ring.push(tlp);
             }
         }
@@ -255,12 +262,34 @@ public:
         co_return;
     }
 
+    // The flight loop runs only when a sample comes, so another task has to see that none comes. Spawn it
+    // beside run_loop(). 20 to 30 ms without an IMU sample: motors stop. 200 ms: disarmed.
+    coro::Task<void> watch_imu() {
+        uint32_t seen = 0u;
+        uint32_t quiet = 0u;
+        while (system_running_) {
+            (void)co_await hal::get_timer_driver().sleep_ms_async(kWatchPeriodMs);
+            quiet = (imu_samples_ != seen) ? 0u : quiet + 1u;
+            seen = imu_samples_;
+            if (quiet >= kDisarmAfter) control_.disarm();
+            if (quiet >= kStopAfter) {
+                output_.motors.fill(FlightControl::kMotorStopUs);
+                output_.armed = control_.armed();
+                output_.arming_prevent_flags |= static_cast<uint32_t>(ArmingPreventReason::NoImu);
+            }
+        }
+        co_return;
+    }
+
     void stop() noexcept { system_running_ = false; }
+
+    [[nodiscard]] const ControlOutput& output() const noexcept { return output_; }
+    [[nodiscard]] const std::array<uint16_t, 16>& rc_channels() const noexcept { return rc_channels_; }
+    [[nodiscard]] bool home_set() const noexcept { return control_.home_set(); }
 
     [[nodiscard]] const InavImu& ahrs_imu() const noexcept { return ahrs_imu_; }
     [[nodiscard]] const InavPosEstimator& pos_estimator() const noexcept { return pos_estimator_; }
-    [[nodiscard]] const NavigationEngine& nav_engine() const noexcept { return nav_engine_; }
-    [[nodiscard]] const Axis3f& last_rate_setpoint() const noexcept { return last_rate_setpoint_; }
+    [[nodiscard]] const Axis3f& last_rate_setpoint() const noexcept { return output_.rate_setpoint_dps; }
 
     [[nodiscard]] const Axis3f& accel_g() const noexcept { return last_accel_g_; }
     [[nodiscard]] const Axis3f& gyro_dps() const noexcept { return last_gyro_dps_; }
@@ -273,8 +302,18 @@ private:
         const float dt_s = static_cast<float>(period_us) * 1e-6f;
         gyro_spectral_.init(100, period_us);
         dynamic_notch_.init(dt_s);
-        pid_controller_.set_loop_time(dt_s);
+        control_.set_loop_time(dt_s);
     }
+
+    void start_gyro_calibration(uint32_t period_us) noexcept {
+        sensors::GyroCalConfig cfg{};
+        cfg.sample_target = static_cast<uint16_t>(kGyroCalibrationUs / period_us);   // 100..10000 us: 200..20000
+        gyro_zero_.init(cfg);
+        gyro_ready_ = false;
+    }
+
+    static constexpr uint32_t kGyroCalibrationUs = 2000000u;   // INAV's CALIBRATING_GYRO_TIME_MS
+    static constexpr uint32_t kWatchPeriodMs = 10u, kStopAfter = 2u, kDisarmAfter = 20u;
 
     TargetPlatform& target_;
     GpsDriver& gps_driver_;
@@ -285,10 +324,18 @@ private:
     LoopRate loop_rate_{};
     GyroSpectralAnalyzer gyro_spectral_{};
     DynamicGyroNotchBank dynamic_notch_{};
-    PidController pid_controller_{};
-    NavigationEngine nav_engine_{};
-    Mixer<MotorCount> quad_mixer_{presets::QuadX};
-    FailsafeEngine failsafe_engine_{};
+    static_assert(MotorCount == 4, "FlightControl mixes a quad");
+    FlightControl control_{};
+    ControlOutput output_{.arming_prevent_flags = static_cast<uint32_t>(ArmingPreventReason::NoImu) |
+                                                  static_cast<uint32_t>(ArmingPreventReason::NoRcLink)};
+    sensors::SensorCalibrationEngine gyro_zero_{};
+    bool gyro_ready_{false};
+    std::array<uint16_t, 16> rc_channels_{1500, 1500, 1000, 1500, 1000, 1000, 1000, 1000,
+                                          1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000};
+    bool rc_received_{false};
+    uint64_t rc_last_ns_{0};
+    uint64_t now_ns_{0};
+    uint32_t imu_samples_{0};
     WindEstimator wind_estimator_{};
 
     Vector3f latest_mag_bf_{0.0f, 0.0f, 0.0f};
@@ -296,7 +343,6 @@ private:
     float latest_airspeed_m_s_{0.0f};
     bool has_airspeed_{false};
     uint64_t last_imu_timestamp_ns_{0};
-    Axis3f last_rate_setpoint_{};
     Axis3f last_accel_g_{};
     Axis3f last_gyro_dps_{};
 };

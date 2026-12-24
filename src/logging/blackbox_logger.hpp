@@ -34,6 +34,7 @@ namespace abstractx::logging {
 class BlackboxLogger {
 public:
     static constexpr size_t MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB per log file
+    static constexpr uint32_t MAX_FILES = 20;                  // of one run: the oldest goes (200 MB, 14 min at 4 kHz)
     static constexpr size_t FLUSH_INTERVAL_TLPS = 64;          // Flush every 64 TLPs
 
     BlackboxLogger() noexcept = default;
@@ -75,6 +76,7 @@ private:
     std::thread worker_;
     std::string base_path_;
     uint32_t file_index_{1};
+    uint32_t first_index_{1};
 
     std::string make_filename() const {
         char buf[256];
@@ -82,7 +84,14 @@ private:
         return std::string(buf);
     }
 
+    // Never into, and never instead of, a file of an earlier run
+    void next_free_index() noexcept {
+        while (std::ifstream(make_filename()).good()) ++file_index_;
+        first_index_ = file_index_;
+    }
+
     void run(SpscTlpRing<64>& log_ring) noexcept {
+        next_free_index();
         std::ofstream file(make_filename(), std::ios::binary | std::ios::app);
         if (!file.is_open()) return;
 
@@ -113,6 +122,12 @@ private:
                 if (current_file_size >= MAX_FILE_SIZE) {
                     file.flush();
                     file.close();
+                    if (file_index_ - first_index_ + 1u >= MAX_FILES) {
+                        const uint32_t newest = file_index_;
+                        file_index_ = newest + 1u - MAX_FILES;
+                        (void)std::remove(make_filename().c_str());
+                        file_index_ = newest;
+                    }
                     file_index_++;
                     file.open(make_filename(), std::ios::binary | std::ios::app);
                     if (!file.is_open()) return;

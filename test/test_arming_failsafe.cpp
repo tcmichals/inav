@@ -2,7 +2,7 @@
  * Copyright (C) 2026 Tim Michals
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Arming, RC loss and failsafe (ArmSwitch, sitl::FlightControl, FailsafeEngine, MSP_SET_RAW_RC):
+ * Arming, RC loss and failsafe (ArmSwitch, flight::FlightControl, FailsafeEngine, MSP_SET_RAW_RC):
  *  1. MSP_SET_RAW_RC: a frame with a channel outside 750..2250 us changes nothing; accepted
  *     channels are limited to 1000..2000 us
  *  2. MspServer: RC has a receive age; no frame, or an old frame, is not fresh
@@ -15,13 +15,15 @@
  *  8. armed, RC lost, with a stage 1 configured: stage 1 holds level (rate setpoint against the tilt), stage 2 far from
  *     home with GPS sets RTH; RC back: Idle, pilot's mode again; still armed until the switch is low
  *  9. tilted over 25 degrees: arming refused
+ * 17. armed with the throttle low: motors stopped and no wind-up (seen on the A7Z: 1931 us at throttle 1000)
+ * 16. calibrating or no RC: refused, with INAV's flags; without a home the RTH switch is angle mode and failsafe lands
  */
 #undef NDEBUG
 #include "arming_checker.hpp"
 #include "failsafe.hpp"
 #include "msp_protocol.hpp"
 #include "msp_server.hpp"
-#include "sitl_flight_control.hpp"
+#include "flight_control.hpp"
 
 #include <algorithm>
 #include <array>
@@ -80,15 +82,15 @@ std::array<uint16_t, 16> sticks(uint16_t throttle, uint16_t arm, uint16_t mode =
     return rc;
 }
 
-sitl::ControlInput input(const std::array<uint16_t, 16>& rc, bool fresh, uint64_t now_ns) {
-    sitl::ControlInput in{};
+flight::ControlInput input(const std::array<uint16_t, 16>& rc, bool fresh, uint64_t now_ns) {
+    flight::ControlInput in{};
     in.rc = rc;
     in.rc_fresh = fresh;
     in.now_ns = now_ns;
     return in;
 }
 
-bool all_stopped(const sitl::ControlOutput& o) {
+bool all_stopped(const flight::ControlOutput& o) {
     for (const uint16_t m : o.motors) {
         if (m != 1000) return false;
     }
@@ -159,7 +161,7 @@ int main(int argc, char** argv) {
         std::puts("[+] 3 failsafe: nav mode restored after RC recovery");
     }
     if (only == 0 || only == 4) {   // 4
-        sitl::FlightControl fc{};
+        flight::FlightControl fc{};
         uint64_t t = 1000 * kMs;
         for (int i = 0; i < 100; ++i, t += kMs) {
             const auto out = fc.step(input(sticks(1000, 1800), true, t));
@@ -168,7 +170,7 @@ int main(int argc, char** argv) {
         std::puts("[+] 4 switch high from the start: not armed, motors 1000");
     }
     if (only == 0 || only == 5) {   // 5
-        sitl::FlightControl fc{};
+        flight::FlightControl fc{};
         uint64_t t = 1000 * kMs;
         auto out = fc.step(input(sticks(1600, 1000), true, t));
         t += kMs;
@@ -186,7 +188,7 @@ int main(int argc, char** argv) {
         std::puts("[+] 5 arming needs low throttle at a switch transition");
     }
     if (only == 0 || only == 6) {   // 6
-        sitl::FlightControl fc{};
+        flight::FlightControl fc{};
         uint64_t t = 1000 * kMs;
         (void)fc.step(input(sticks(1000, 1000), true, t));
         t += kMs;
@@ -201,7 +203,7 @@ int main(int argc, char** argv) {
         std::puts("[+] 6 armed flies, switch low stops every motor");
     }
     if (only == 0 || only == 7) {   // 7
-        sitl::FlightControl fc{};
+        flight::FlightControl fc{};
         uint64_t t = 1000 * kMs;
         (void)fc.step(input(sticks(1000, 1000), false, t));
         for (int i = 0; i < 50; ++i) {
@@ -216,14 +218,20 @@ int main(int argc, char** argv) {
         std::puts("[+] 7 stale RC does not arm");
     }
     if (only == 0 || only == 8) {   // 8
-        sitl::FlightControl fc{flight::FailsafeConfig{.procedure = flight::FailsafeProcedure::ReturnToHome,
+        flight::FlightControl fc{flight::FailsafeConfig{.procedure = flight::FailsafeProcedure::ReturnToHome,
                                                          .stage1_delay_ns = 1000 * kMs, .stage2_delay_ns = 3000 * kMs}};
         uint64_t t = 1000 * kMs;
-        (void)fc.step(input(sticks(1000, 1000), true, t));
+        auto in = input(sticks(1000, 1000), true, t);
+        in.gps_healthy = true;   // home is where it stands disarmed
+        (void)fc.step(in);
+        assert(fc.home_set());
         t += kMs;
-        (void)fc.step(input(sticks(1000, 1800), true, t));
+        in.rc = sticks(1000, 1800);
+        in.now_ns = t;
+        (void)fc.step(in);
         t += kMs;
-        auto in = input(sticks(1500, 1800), true, t);   // acro, hover throttle
+        in.rc = sticks(1500, 1800);   // acro, hover throttle
+        in.now_ns = t;
         auto out = fc.step(in);
         assert(out.armed && out.failsafe == flight::FailsafeState::Idle && out.nav_mode == flight::NavMode::Manual);
 
@@ -259,7 +267,7 @@ int main(int argc, char** argv) {
         std::puts("[+] 8 RC loss: stage 1 level, stage 2 RTH, recovery gives the pilot's mode back");
     }
     if (only == 0 || only == 9) {   // 9
-        sitl::FlightControl fc{};
+        flight::FlightControl fc{};
         uint64_t t = 1000 * kMs;
         auto in = input(sticks(1000, 1000), true, t);
         in.attitude.roll_deg = 40.0f;
@@ -271,11 +279,78 @@ int main(int argc, char** argv) {
         assert((out.arming_prevent_flags & static_cast<uint32_t>(flight::ArmingPreventReason::AngleTilted)) != 0u);
         std::puts("[+] 9 tilted 40 degrees: arming refused");
     }
+    if (only == 0 || only == 16) {   // 16
+        const auto has = [](uint32_t flags, unsigned bit) { return ((flags >> bit) & 1u) != 0u; };
+        // The return-to-home switch without a home flies as angle mode, and starts nothing later in RC loss
+        flight::FlightControl fc{flight::FailsafeConfig{.procedure = flight::FailsafeProcedure::ReturnToHome}};
+        uint64_t t = 1000 * kMs;
+        auto in = input(sticks(1000, 1000), true, t);
+        in.calibrating = true;
+        (void)fc.step(in);
+        in.rc = sticks(1000, 1800);
+        in.now_ns += kMs;
+        auto out = fc.step(in);
+        assert(!out.armed && all_stopped(out) && "no arming while the gyro is calibrated");
+        const uint32_t shown = flight::inav_arming_flags(out.arming_prevent_flags, out.armed);
+        assert(has(shown, 9) && has(shown, 14) && !has(shown, 18) && !has(shown, 2));
+        in.rc_fresh = false;
+        out = fc.step(in);
+        assert(has(flight::inav_arming_flags(out.arming_prevent_flags, false), 18) && "no RC is shown as INAV's RC_LINK");
+        in.calibrating = false;
+        in.rc_fresh = true;
+        in.rc = sticks(1000, 1000);
+        in.now_ns += kMs;
+        (void)fc.step(in);
+        in.rc = sticks(1000, 1800);
+        in.now_ns += kMs;
+        out = fc.step(in);
+        assert(out.armed && flight::inav_arming_flags(out.arming_prevent_flags, true) == 4u);
+        in.rc = sticks(1500, 1800);
+        in.rc[flight::FlightControl::kChMode] = 1900;
+        in.attitude.roll_deg = 10.0f;
+        in.now_ns += kMs;
+        out = fc.step(in);
+        assert(!fc.home_set() && out.nav_mode == flight::NavMode::Manual);
+        assert(out.rate_setpoint_dps.roll < -40.0f && "levels like angle mode");
+        in.rc_fresh = false;
+        in.now_ns += 1000 * kMs;
+        out = fc.step(in);
+        assert(out.failsafe == flight::FailsafeState::Stage2Land && "no home: failsafe lands");
+        std::puts("[+] 16 calibration and RC reasons as INAV shows them; no home, no return to home");
+    }
+    if (only == 0 || only == 17) {   // 17
+        // Armed on a bench, tilted 4 degrees: it cannot level itself, so the integrator would run away
+        flight::FlightControl fc{};
+        auto in = input(sticks(1000, 1000), true, 1000 * kMs);
+        in.rc[flight::FlightControl::kChMode] = 1500;
+        in.attitude.roll_deg = -4.4f;
+        (void)fc.step(in);
+        const auto run = [&](uint16_t throttle, int ms) {
+            in.rc[flight::FlightControl::kChThrottle] = throttle;
+            in.rc[flight::FlightControl::kChArm] = 1800;
+            flight::ControlOutput out{};
+            for (int i = 0; i < ms; ++i) {
+                in.now_ns += kMs;
+                out = fc.step(in);
+                if (throttle < 1100) assert(out.armed && all_stopped(out) && "armed, throttle low: every motor stopped");
+                else for (const uint16_t m : out.motors) assert(m >= 1080 && "a running motor is at idle or above");
+            }
+            return out;
+        };
+        (void)run(1000, 3000);
+        const auto first = run(1300, 1);
+        for (const uint16_t m : first.motors) assert(m < 1450 && "nothing was wound up while stopped");
+        (void)run(1300, 3000);
+        (void)run(1050, 10);
+        const auto again = run(1300, 1);
+        for (const uint16_t m : again.motors) assert(m < 1450 && "low throttle clears the integrator");
+        std::puts("[+] 17 armed with the throttle low: motors stopped, no wind-up; running motors keep idle");
+    }
     // A vehicle with weight, drag and a ground: hover at 1500 us
     struct Flyer {
-        sitl::FlightControl fc;
-        sitl::ControlInput in{};
-        sitl::ControlOutput o{};
+        flight::FlightControl fc;
+        flight::ControlInput in{};
+        flight::ControlOutput o{};
         bool shaky = true;
         float height = 0.0f, vel_up = 0.0f, ground = 0.0f, impact = 0.0f;
         explicit Flyer(const flight::FailsafeConfig& cfg = {}) : fc{cfg} {

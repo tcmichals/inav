@@ -14,7 +14,10 @@
  *  6. FlightEngine: 5 m/s on course 90 deg is 500 cm/s East and 0 North; course 180 deg is -500 North
  *  7. FlightEngine: IMU samples 2 ms apart are integrated with 2 ms: 500 samples of 1.2 g give
  *     1.961 m/s, not half of it
- *  8. FlightEngine: with a 10 deg roll and a level target the rate setpoint is
+ * 12. FlightEngine without RC: attitude runs, not armed, motors 1000, gyro zero found
+ * 13. FlightEngine: the IMU stops: motors stop, then disarmed; an RC packet with a bad pulse is refused
+ * 14. FlightEngine: RC stops in flight: failsafe lands
+ *  8. FlightEngine: armed in angle mode, with a 10 deg roll and a level target the rate setpoint is
  *     level gain 5 x (0 - 10) = -50 deg/s
  * 10. no barometer, accelerometer wrong by 0.005 g on every axis: GPS at 10 Hz keeps height, vertical and
  *     horizontal speed right for 60 s, at rest and in a 2 m/s climb; without the vertical part it drifts
@@ -83,6 +86,11 @@ Tlp64 gps_tlp(int32_t lat, int32_t lon, int32_t speed_mm_s, int32_t course_1e5, 
     return t;
 }
 
+// RC packet: sticks in the middle, angle mode
+Tlp64 rc(uint16_t throttle, uint16_t arm_switch) {
+    return drivers::rc::rc_to_tlp({1500, 1500, throttle, 1500, arm_switch, 1500});
+}
+
 // The flight loop is a task on AbstractX's runtime: a packet is queued, step() runs the loop on it.
 void feed(const Tlp64& tlp) {
     assert(g_telemetry.try_push(tlp));
@@ -90,6 +98,30 @@ void feed(const Tlp64& tlp) {
     assert(g_telemetry.empty() && "the flight loop took the packet");
     Tlp64 drop{};
     while (g_log.pop(drop)) {}
+}
+
+// Level at rest, 1 kHz, with a gyro that reads `gyro_dps`
+void rest(uint64_t& ts, int ms, float gyro_dps = 0.0f) {
+    for (int i = 0; i < ms; ++i) {
+        ts += 1000000ULL;
+        feed(imu_tlp(0.0f, 0.0f, 1.0f, gyro_dps, ts));
+    }
+}
+
+void arm(uint64_t& ts) {
+    feed(rc(1000, 1000));
+    rest(ts, 2);
+    feed(rc(1000, 1800));
+    rest(ts, 2);
+}
+
+bool stopped(const Engine& e) {
+    for (const uint16_t m : e.output().motors) if (m != 1000) return false;
+    return true;
+}
+
+bool shows(const Engine& e, unsigned inav_bit) {
+    return ((inav_arming_flags(e.output().arming_prevent_flags, e.output().armed) >> inav_bit) & 1u) != 0u;
 }
 
 } // namespace
@@ -224,20 +256,23 @@ int main(int argc, char** argv) {
         auto task = engine.run_loop(g_telemetry, g_log);
         (void)task.resume();   // starts the never-run task once; step() does the rest
         uint64_t ts = 1000000000ULL;
-        feed(imu_tlp(0.0f, 0.0f, 1.0f, 0.0f, ts));
+        rest(ts, 2400);   // loop time and gyro zero
+        arm(ts);
         // roll at 100 deg/s for 100 ms, then hold 10 deg with a matching gravity vector
         for (int i = 0; i < 100; ++i) {
             ts += 1000000ULL;
+            if (i % 20 == 0) feed(rc(1400, 1800));
             feed(imu_tlp(0.0f, 0.0f, 1.0f, 100.0f, ts));
         }
         const float s10 = std::sin(10.0f * 0.0174532925f), c10 = std::cos(10.0f * 0.0174532925f);
         for (int i = 0; i < 200; ++i) {
             ts += 1000000ULL;
+            if (i % 20 == 0) feed(rc(1400, 1800));
             feed(imu_tlp(0.0f, s10, c10, 0.0f, ts));
         }
         const float roll = engine.ahrs_imu().angles().roll_deg;
         assert(std::fabs(roll) > 8.0f && std::fabs(roll) < 12.0f && "the attitude estimate shows the 10 deg roll");
-        // RTH below the safe height: the navigation target is level (0, 0)
+        assert(engine.output().armed);   // angle mode, sticks in the middle: the target is level
         const float want = 5.0f * (0.0f - roll);
         assert(near(engine.last_rate_setpoint().roll, want, 0.5f) && "rate setpoint = 5 x (target - attitude)");
         assert(near(engine.last_rate_setpoint().pitch, 0.0f, 2.0f));
@@ -324,6 +359,86 @@ int main(int argc, char** argv) {
         run(300, true);
         assert(est.state().height_healthy);
         std::puts("[+] 11 GPS stops: not healthy after 1.5 s, healthy again when it is back");
+    }
+    if (only == 0 || only == 12) {
+        NoTarget target{};
+        drivers::gps::GpsDriver gps{};
+        Engine engine{target, gps};
+        auto task = engine.run_loop(g_telemetry, g_log);
+        (void)task.resume();
+        assert(shows(engine, 15) && shows(engine, 18) && stopped(engine) && "before the first sample: no IMU, no RC");
+        uint64_t ts = 1000000000ULL;
+        rest(ts, 1000, 2.0f);
+        assert(shows(engine, 9) && engine.gyro_dps().roll == 0.0f && "calibrating");
+        feed(rc(1000, 1000));
+        rest(ts, 2, 2.0f);
+        feed(rc(1000, 1800));
+        rest(ts, 2, 2.0f);
+        assert(!engine.output().armed && shows(engine, 14) && "an arm switch during calibration is refused");
+        rest(ts, 1600, 2.0f);
+        assert(!shows(engine, 9) && shows(engine, 18) && !shows(engine, 15) && "no RC is the one reason left");
+        assert(!engine.output().armed && stopped(engine) && near(engine.gyro_dps().roll, 0.0f, 0.1f) && "gyro zero removed");
+        assert(near(engine.ahrs_imu().angles().roll_deg, 0.0f, 0.5f) && "sensors and attitude run without RC");
+        engine.stop();
+        std::puts("[+] 12 no RC: everything runs, not armed, motors 1000; gyro zero of 2 deg/s removed");
+    }
+    if (only == 0 || only == 13) {
+        NoTarget target{};
+        drivers::gps::GpsDriver gps{};
+        Engine engine{target, gps};
+        auto task = engine.run_loop(g_telemetry, g_log);
+        (void)task.resume();
+        auto watch = engine.watch_imu();
+        (void)watch.resume();
+        uint64_t ts = 1000000000ULL;
+        rest(ts, 2400);
+        arm(ts);
+        assert(engine.output().armed);
+        feed(rc(1500, 1800));
+        rest(ts, 5);
+        assert(!stopped(engine));
+        auto bad = rc(1100, 1800);
+        bad.wire.payload[8] = 0;   // the arm channel has no pulse
+        bad.wire.payload[9] = 0;
+        feed(bad);
+        rest(ts, 2);
+        assert(engine.rc_channels()[2] == 1500 && engine.output().armed && "a packet with a bad pulse changes nothing");
+
+        const auto wait_ms = [](uint32_t ms) {
+            auto& timer = hal::get_timer_driver();
+            const uint64_t end = timer.get_time_us() + ms * 1000ull;
+            while (timer.get_time_us() < end) (void)abstractx::step();
+        };
+        wait_ms(60);
+        assert(stopped(engine) && shows(engine, 2) && "60 ms without a sample: motors stop, still armed");
+        feed(rc(1500, 1800));
+        rest(ts, 2);
+        assert(!stopped(engine) && "samples are back");
+        wait_ms(350);
+        assert(stopped(engine) && !engine.output().armed && shows(engine, 15));
+        feed(rc(1500, 1800));
+        rest(ts, 5);
+        assert(stopped(engine) && !engine.output().armed && "disarmed until the switch goes low and high");
+        engine.stop();
+        wait_ms(20);   // the watchdog ends
+        std::puts("[+] 13 IMU stops: motors stop, then disarmed; a bad RC packet is refused");
+    }
+    if (only == 0 || only == 14) {
+        NoTarget target{};
+        drivers::gps::GpsDriver gps{};
+        Engine engine{target, gps};
+        auto task = engine.run_loop(g_telemetry, g_log);
+        (void)task.resume();
+        uint64_t ts = 1000000000ULL;
+        rest(ts, 2400);
+        arm(ts);
+        feed(rc(1500, 1800));
+        rest(ts, 290);
+        assert(engine.output().armed && engine.output().failsafe == FailsafeState::Idle);
+        rest(ts, 1100);
+        assert(engine.output().failsafe == FailsafeState::Stage2Land && engine.output().armed && "RC gone in flight: failsafe lands");
+        engine.stop();
+        std::puts("[+] 14 RC stops in flight: failsafe lands");
     }
     std::puts("test_estimator_engine: PASS");
     return 0;

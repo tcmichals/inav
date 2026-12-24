@@ -21,8 +21,29 @@ enum class ArmingPreventReason : uint32_t {
     ThrottleNotZero   = (1 << 3), // Stick throttle above minimum
     SystemCalibrating = (1 << 4), // Gyro calibration in progress
     BatteryCritical   = (1 << 5), // Battery voltage below 3.3V/cell
-    AngleTilted       = (1 << 6)  // Quadcopter tilted > 25 degrees on ground
+    AngleTilted       = (1 << 6), // Quadcopter tilted > 25 degrees on ground
+    NoRcLink          = (1 << 7), // no fresh RC frame
+    ArmSwitchOn       = (1 << 8)  // the switch is on but arming was refused: it has to go off first
 };
+
+// The same state as INAV's armingFlags (fc/runtime_config.h), which the Configurator shows.
+[[nodiscard]] constexpr uint32_t inav_arming_flags(uint32_t reasons, bool armed) noexcept {
+    if (armed) return 1u << 2;                                   // ARMED
+    uint32_t flags = 0;
+    const auto map = [&](ArmingPreventReason r, unsigned bit) {
+        if ((reasons & static_cast<uint32_t>(r)) != 0u) flags |= 1u << bit;
+    };
+    map(ArmingPreventReason::AngleTilted, 8);                    // NOT_LEVEL
+    map(ArmingPreventReason::SystemCalibrating, 9);              // SENSORS_CALIBRATING
+    map(ArmingPreventReason::NoGpsFix, 11);                      // NAVIGATION_UNSAFE
+    map(ArmingPreventReason::ArmSwitchOn, 14);                   // ARM_SWITCH
+    map(ArmingPreventReason::NoImu, 15);                         // HARDWARE_FAILURE
+    map(ArmingPreventReason::NoBaro, 15);
+    map(ArmingPreventReason::BatteryCritical, 15);
+    map(ArmingPreventReason::NoRcLink, 18);                      // RC_LINK
+    map(ArmingPreventReason::ThrottleNotZero, 19);               // THROTTLE
+    return flags;
+}
 
 class ArmingChecker {
 public:

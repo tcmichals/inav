@@ -9,7 +9,11 @@
 
 `inav-abstractx` is a high-performance C++20 flight controller that unifies **INAV 3D autonomous navigation** with **Betaflight high-speed acro stick dynamics**. Powered by the **AbstractX C++20 API**, it completely eliminates legacy busy-waiting loops, blocking sleeps, and sequential register polling in favor of non-blocking stackless coroutines and 64-byte PCIe Transaction Layer Packets (`Tlp64`).
 
-The system is deployed uniformly across four heterogeneous hardware platforms:
+**Status (2026-12-23)**: runs on the bench on the Cubie A7Z with a real IMU, compass and GPS. No motor output there yet, no RC from
+the FPGA yet, and it has not flown.
+
+Target platforms:
+- **Radxa Cubie A7Z**: Linux flight loop + RISC-V E902 that reads the sensors, linked by shared memory or RPMsg.
 - **Allwinner Cubie A5E**: Linux `PREEMPT_RT` octa-core mission computer + RISC-V E906 co-processor via RPMsg.
 - **Raspberry Pi Pico 2 / Pico 2 W**: RP2350 dual Cortex-M33 real-time flight core with triple PIO hardware offloading (DShot, CRSF, Auto-SPI IMU burst).
 - **QMTECH Zynq-7020 (XC7Z020)**: Dual ARM Cortex-A9 + Xilinx Artix-7 FPGA fabric with single-cycle 64-byte parallel PCIe/AXI DMA streaming.
@@ -221,6 +225,7 @@ Algorithms are ported from upstream C sources in [`external/inav/src/main/`](ext
 | Target Platform | Processor / Architecture | Peripherals & Interfaces | Role |
 | :--- | :--- | :--- | :--- |
 | **Allwinner Cubie A5E** | Octa-Core Cortex-A55 Linux `PREEMPT_RT` + RISC-V E906 (400 MHz) | RPMsg / VirtIO async channels, isolated CPU Core 3 (`SCHED_FIFO 99`), epoll peripheral manager. | High-level autonomous mission computer & coprocessor bridge |
+| **Radxa Cubie A7Z** (Allwinner A733) | Cortex-A76/A55 Linux `PREEMPT_RT` + RISC-V E902 | E902: ICM-42688-P at 4 kHz, HMC5883L, u-blox GPS. Linux: flight loop on core 7, MSP on TCP 5760. | Flight controller, on the bench only |
 | **RP2350 Pico 2 / Pico 2 W** | Dual ARM Cortex-M33 (150 MHz) | PIO0 DShot150..1200, PIO1 CRSF RX, PIO2 Auto-SPI IMU burst DMA, CYW43439 Wi-Fi (MSP TCP 5760). | Real-time flight control loop (8 kHz) & PIO actuator engine |
 | **QMTECH Zynq-7020 (XC7Z020)** | Dual ARM Cortex-A9 (667–800 MHz) + Artix-7 FPGA (85K logic cells) | Single-cycle 64-byte parallel AXI-HP DMA mailboxes, multi-IMU hardware voting, zero-CPU bus offload. | High-throughput FPGA DMA bridge & sensor coprocessor |
 | **ESP32-P4-WIFI6 (Kit A / Slim)** | Dual-Core RISC-V HP (400 MHz) + Single-Core LP (40 MHz) | 2-lane MIPI-CSI (120 fps optical flow ISP), high-speed SPI/DMA IMU, 802.11ax Wi-Fi 6 (>50 Mbps CTF stream). | High-performance vision pipeline & wireless telemetry companion |
@@ -286,6 +291,27 @@ python3 tools/run_all_validations.py
 # 5. Run Cubie A5E SBC flight executable
 ./build/inav_linux_sbc
 ```
+
+### Running on the Cubie A7Z
+
+The E902 firmware is `src/target/cubie_e902`; the Linux program is `inav_linux_sbc`, built for AArch64. On the board, as root:
+
+```bash
+# Start the sensor program on the E902 (the file is in /lib/firmware)
+echo inav_e902.elf > /sys/class/remoteproc/remoteproc0/firmware
+echo start > /sys/class/remoteproc/remoteproc0/state
+
+# Start INAV on core 7 and print one status line a second
+./inav_linux_sbc --core 7 --stats --link shm
+```
+
+| `--link` | Needs | Latest sample with 7 cores busy |
+| :--- | :--- | :--- |
+| `shm` | the `mbox-shmem` kernel driver and its device-tree overlay | 0.25 ms |
+| `rpmsg` (default) | nothing extra | 3.1 ms |
+
+Neither lost a sample (4 kHz, 3 runs of 39 s each). Stop INAV before the E902: Linux 7.1 can crash if its RPMsg channel goes away
+while a program is closing it. INAV Configurator connects to the board's address, TCP port 5760.
 
 ### Building RP2350 Pico 2 / Pico 2 W Firmware
 

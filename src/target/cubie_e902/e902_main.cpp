@@ -5,7 +5,8 @@
  * `tcmichals/inav` - Sensor program for the XuanTie E902 of the Cubie A7Z (A733)
  *
  * Linux loads it with remoteproc. INAV's chip drivers run on AbstractX's E902 target, and every sample
- * goes to INAV on Linux (inav_linux_sbc) as a 64-byte packet on the RPMsg endpoint "abstractx-tlp".
+ * goes to INAV on Linux (inav_linux_sbc) as a 64-byte packet in shared memory, and also on the RPMsg endpoint
+ * "abstractx-tlp" while a Linux program uses that (`inav_linux_sbc --link rpmsg`).
  * No flight code: the E902 has no floating point unit.
  */
 // @impl [SPEC-E902-01] docs/HARDWARE_DRIVERS.md
@@ -17,6 +18,7 @@
 
 #include "abstractx/abstractx.hpp"
 #include "abstractx/wake.hpp"
+#include "hal/flight_shm.hpp"
 #include "hal/io_processor.hpp"
 #include "hal/rpmsg_endpoints.hpp"
 #include "hal/trace.hpp"
@@ -52,9 +54,11 @@ struct Counters {
     const char* compass_state{"starting"};
 } g_count;
 gps::UbloxGps* g_gps = nullptr;
+hal::FlightShm g_shm;
 
 void send(const Tlp64& t) noexcept {
-    ax::hal::platform_send_telemetry(reinterpret_cast<const uint8_t*>(&t), sizeof(t));
+    g_shm.send(t);
+    if (ax::hal::g_tlp_channel.host_connected()) ax::hal::platform_send_telemetry(reinterpret_cast<const uint8_t*>(&t), sizeof(t));
 }
 
 ax::coro::Task<void> imu_task() {
@@ -153,6 +157,7 @@ int main() {
         hal::Trace::printf("inav E902: AbstractX did not start\n");
         for (;;) __asm__ volatile("wfi");
     }
+    g_shm.init(static_cast<uint32_t>(ax::hal::get_timer_driver().get_time_us()));
     // The bus belongs to these drivers: requests from Linux would mix with their answers.
     ax::hal::g_tlp_channel.set_ingress_ring(nullptr);
 

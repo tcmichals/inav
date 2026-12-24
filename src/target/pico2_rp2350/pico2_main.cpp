@@ -166,7 +166,8 @@ void core1_flight_loop_entry() {
     const bool spawned = abstractx::spawn(imu_task(), "imu") &&
                          abstractx::spawn(gps_task(), "gps") &&
                          abstractx::spawn(baro_old_engine_task(), "baro") &&
-                         abstractx::spawn(pico_engine.run_loop(g_flight_queue, g_logging_ring), "flight");
+                         abstractx::spawn(pico_engine.run_loop(g_flight_queue, g_logging_ring), "flight") &&
+                         abstractx::spawn(pico_engine.watch_imu(), "imu watch");
     if (!spawned) {
         printf("[CORE1] a task was not spawned\n");
     }

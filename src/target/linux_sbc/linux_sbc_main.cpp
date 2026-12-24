@@ -8,7 +8,9 @@
  * host sleeps until a packet from the co-processor, a UDP packet or a deadline is there. No polling.
  * MSP and the blackbox logger keep their own normal-priority threads.
  *
- * Not connected yet: RC, motors and LEDs (they are on the FPGA). `--stats` prints one line a second.
+ * Not connected yet: motors and LEDs (they are on the FPGA). RC comes as tag 6 packets (rc_tlp.hpp); without
+ * them the engine runs and refuses to arm. `--stats` prints one line a second. `--link shm` takes the
+ * co-processor's packets from shared memory, `--link rpmsg` (default for now) from RPMsg.
  */
 
 #include "flight_engine_template.hpp"
@@ -25,6 +27,7 @@
 #include "abstractx/reactor/epoll_reactor.hpp"
 #include "abstractx/reactor/async_socket.hpp"
 #include "abstractx/reactor/async_rpmsg.hpp"
+#include "abstractx/reactor/async_shm_link.hpp"
 #include "abstractx/reactor/post_ready.hpp"
 #include "abstractx/host/posix_host.hpp"
 
@@ -93,6 +96,7 @@ static void count_sample(const Tlp64& t) noexcept {
         if (g_count.period_us == 0u || gap < g_count.period_us) g_count.period_us = std::max(gap, 1u);
         if (gap > g_count.period_us + g_count.period_us / 2u) g_count.missed += (gap + g_count.period_us / 2u) / g_count.period_us - 1u;
     }
+    if (ts < g_count.last_imu_ns) g_count.offset_ns = INT64_MAX;   // the co-processor restarted, and its clock too
     g_count.last_imu_ns = ts;
     const int64_t offset = static_cast<int64_t>(hal::get_timer_driver().get_time_us() * 1000u) - static_cast<int64_t>(ts);
     g_count.offset_ns = std::min(g_count.offset_ns, offset);
@@ -130,6 +134,24 @@ static coro::Task<void> rpmsg_task() {
             std::puts("[INAV SBC] co-processor lost");
         }
         (void)co_await hal::get_timer_driver().sleep_ms_async(500u);
+    }
+}
+
+// The co-processor's packets through shared memory: the kernel only wakes us, the data does not pass it.
+static reactor::AsyncShmLink g_shm{g_reactor};
+static coro::Task<void> shm_task() {
+    bool running = false;
+    for (;;) {
+        Tlp64 tlp{};
+        while (g_shm.pop(tlp)) {
+            count_sample(tlp);
+            (void)co_await g_flight_queue.push(tlp);
+        }
+        if (g_shm.running() != running) {
+            running = !running;
+            std::puts(running ? "[INAV SBC] co-processor connected (shared memory)" : "[INAV SBC] co-processor lost");
+        }
+        if (!co_await g_shm.wait()) co_return;
     }
 }
 
@@ -178,7 +200,11 @@ static coro::Task<void> msp_state_task(const SbcEngine& engine) {
         live.mag_x = raw(mag.x);
         live.mag_y = raw(mag.y);
         live.mag_z = raw(mag.z);
-        live.inav_arming_flags = 1u << 18;       // ARMING_DISABLED_RC_LINK: no receiver here yet, never armed
+        const auto& out = engine.output();
+        live.arming_flags = out.armed ? 1u : 0u;
+        live.inav_arming_flags = flight::inav_arming_flags(out.arming_prevent_flags, out.armed);
+        std::copy(out.motors.begin(), out.motors.end(), live.motor_us.begin());
+        live.rc_channels = engine.rc_channels();
         live.gps_lat = gps.latitude_1e7;
         live.gps_lon = gps.longitude_1e7;
         live.gps_alt_m = static_cast<int16_t>(gps.altitude_cm / 100);
@@ -189,7 +215,7 @@ static coro::Task<void> msp_state_task(const SbcEngine& engine) {
         live.gps_hdop = gps.hdop_centi;
         live.gps_eph_cm = gps.eph_cm;
         live.gps_epv_cm = gps.epv_cm;
-        g_msp_server.update_live_state(live);
+        g_msp_server.update_live_state(live, true);
     }
 }
 
@@ -199,10 +225,13 @@ static coro::Task<void> stats_task(const SbcEngine& engine) {
         (void)co_await hal::get_timer_driver().sleep_ms_async(1000u);
         const auto& a = engine.ahrs_imu().angles();
         const auto& gps = g_gps_driver.latest_sample();
-        std::printf("imu %u/s missed %u loop %u us worst late %u us | compass %u/s | gps %u/s sats %u | roll %.1f pitch %.1f yaw %.1f\n",
+        std::printf("imu %u/s missed %u loop %u us worst late %u us | compass %u/s | gps %u/s sats %u | roll %.1f pitch %.1f yaw %.1f | %s 0x%x home %d motors %u %u %u %u\n",
                     g_count.imu - last.imu, g_count.missed - last.missed, engine.loop_time_us(), g_count.worst_late_us,
                     g_count.compass - last.compass, g_count.gps - last.gps, static_cast<unsigned>(gps.num_sats),
-                    static_cast<double>(a.roll_deg), static_cast<double>(a.pitch_deg), static_cast<double>(a.yaw_deg));
+                    static_cast<double>(a.roll_deg), static_cast<double>(a.pitch_deg), static_cast<double>(a.yaw_deg),
+                    engine.output().armed ? "ARMED" : "not armed",
+                    flight::inav_arming_flags(engine.output().arming_prevent_flags, engine.output().armed), engine.home_set() ? 1 : 0,
+                    engine.output().motors[0], engine.output().motors[1], engine.output().motors[2], engine.output().motors[3]);
         std::fflush(stdout);
         last = g_count;
         g_count.worst_late_us = 0u;
@@ -212,10 +241,24 @@ static coro::Task<void> stats_task(const SbcEngine& engine) {
 int main(int argc, char** argv) {
     uint32_t core = 3;
     bool stats = false;
+    bool shm = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg{argv[i]};
         if (arg == "--stats") stats = true;
+        else if (arg == "--link" && i + 1 < argc) {
+            const std::string_view link{argv[++i]};
+            if (link != "shm" && link != "rpmsg") {
+                std::cerr << "--link takes shm or rpmsg\n";
+                return 2;
+            }
+            shm = link == "shm";
+        }
         else if (arg == "--core" && i + 1 < argc) core = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+    }
+    // No quiet change to the other link: the two differ in timing
+    if (shm && !g_shm.open()) {
+        std::cerr << "Error: no shared-memory device (mbox-shmem) in this image. Use --link rpmsg\n";
+        return 1;
     }
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
@@ -228,6 +271,10 @@ int main(int argc, char** argv) {
 
     target::sitl::LinuxRtHardener::harden_single_realtime_core(core);
     target::sitl::LinuxRtHardener::lock_process_memory();
+    // The co-processor's wake-up belongs on this core too. It stays there after we end.
+    if (target::sitl::LinuxRtHardener::move_interrupts("mailbox", core) == 0) {
+        std::cerr << "Note: no mailbox interrupt was moved to core " << core << " (none here, or not root)\n";
+    }
 
     abstractx::Config ax_cfg{};
     ax_cfg.trace.status_period_ms = 0;
@@ -236,11 +283,12 @@ int main(int argc, char** argv) {
     const bool started = abstractx::init(ax_cfg) &&
                          posix_host::watch(g_reactor.fd(), &reactor::post_ready, &g_reactor) &&
                          abstractx::spawn(engine.run_loop(g_flight_queue, g_logging_ring), "flight") &&
-                         abstractx::spawn(rpmsg_task(), "rpmsg") && abstractx::spawn(udp_task(), "udp") &&
+                         abstractx::spawn(engine.watch_imu(), "imu watch") &&
+                         (shm ? abstractx::spawn(shm_task(), "shm") : abstractx::spawn(rpmsg_task(), "rpmsg")) && abstractx::spawn(udp_task(), "udp") &&
                          abstractx::spawn(msp_state_task(engine), "msp state") &&
                          (!stats || abstractx::spawn(stats_task(engine), "stats"));
     if (started) {
-        std::cout << "Linux SBC flight engine on core " << core << ". No RC and no motor output yet.\n" << std::flush;
+        std::cout << "Linux SBC flight engine on core " << core << ". No motor output yet.\n" << std::flush;
         if (g_system_running.load(std::memory_order_relaxed)) posix_host::run();
     } else {
         std::cerr << "Error: AbstractX or a task did not start\n";

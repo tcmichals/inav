@@ -15,6 +15,7 @@
 #include <sched.h>
 #include <sys/mman.h>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 namespace abstractx::target::linux_common {
@@ -37,6 +38,27 @@ public:
         // Attempt POSIX SCHED_FIFO setting (gracefully continues if non-root GDB session)
         (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
         return true;
+    }
+
+    // Puts every interrupt whose name contains `name` on one core. On the A7Z the co-processor's mailbox
+    // interrupt on core 0 made samples up to 2 ms late whenever the CPU speed changed. Returns how many moved.
+    static int move_interrupts(const char* name, uint32_t core) noexcept {
+        std::FILE* const list = std::fopen("/proc/interrupts", "re");
+        if (list == nullptr) return 0;
+        int moved = 0;
+        char line[1024];
+        while (std::fgets(line, sizeof(line), list) != nullptr) {
+            unsigned irq = 0;
+            if (std::strstr(line, name) == nullptr || std::sscanf(line, " %u:", &irq) != 1) continue;
+            char path[64];
+            (void)std::snprintf(path, sizeof(path), "/proc/irq/%u/smp_affinity_list", irq);
+            std::FILE* const f = std::fopen(path, "we");
+            if (f == nullptr) continue;
+            const bool written = std::fprintf(f, "%u", core) > 0;
+            if (std::fclose(f) == 0 && written) ++moved;   // the kernel refuses at the flush
+        }
+        (void)std::fclose(list);
+        return moved;
     }
 
     // Lock Physical Memory Pages & Pre-Fault Stack Space

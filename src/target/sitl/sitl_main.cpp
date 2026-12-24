@@ -39,7 +39,7 @@
 #include "esc_dshot_driver.hpp"
 #include "gps_driver.hpp"
 #include "hardware_simulator.hpp"
-#include "sitl_flight_control.hpp"
+#include "flight_control.hpp"
 #include "linux_rt_hardener.hpp"
 
 using namespace abstractx;
@@ -62,7 +62,7 @@ static drivers::gps::GpsDriver g_gps_driver;
 // Flight Control Engine Modules
 static flight::Ekf3Filter g_ekf3;
 // RC, arming (ArmingChecker + arm switch transition), failsafe, flight modes, PID and mixer
-static sitl::FlightControl g_flight_control;
+static flight::FlightControl g_flight_control;
 
 // POSIX TCP MSP Server & Blackbox Logger
 static msp::MspServer<msp::PosixTcpTransport> g_msp_server{5760};
@@ -135,7 +135,6 @@ static void stop_system(const char* why) noexcept {
 // Flight loop: brings the IMU up with INAV's driver, then runs once per IMU sample
 static coro::Task<void> run_flight_loop() {
     g_ekf3.reset();
-    g_flight_control.set_home(37.7749f, -122.4194f, 1000.0f);
 
     const auto& sc = ConfigRegistry::get().sensor;
     const target::common::ImuBoard board = target::common::imu_board(sc);
@@ -182,9 +181,9 @@ static coro::Task<void> run_flight_loop() {
             const auto rc_in = g_msp_server.rc_input(now_ns);
 
             const auto& ekf_state = g_ekf3.state();
-            sitl::ControlInput in{};
+            flight::ControlInput in{};
             in.rc = rc_in.channels;
-            in.rc_fresh = rc_in.fresh(sitl::FlightControl::kRcMaxAgeNs);
+            in.rc_fresh = rc_in.fresh(flight::FlightControl::kRcMaxAgeNs);
             in.now_ns = now_ns;
             in.dt_s = 0.001f;
             in.attitude = ekf_state.attitude;
@@ -198,12 +197,13 @@ static coro::Task<void> run_flight_loop() {
             in.imu_ok = ekf_state.is_healthy;
 
             // 4. Arming, failsafe, flight mode, rate PID and QuadX mixing. Disarmed: 1000 on all motors.
-            const sitl::ControlOutput out = g_flight_control.step(in);
+            const flight::ControlOutput out = g_flight_control.step(in);
             for (size_t i = 0; i < 4; ++i) {
                 g_hw_sim.set_motor(i, out.motors[i]);
             }
 
             update_msp_live_state(out.armed, out.motors, in.rc);
+            g_msp_live_state.inav_arming_flags = flight::inav_arming_flags(out.arming_prevent_flags, out.armed);
             g_msp_server.update_live_state(g_msp_live_state);
 
             (void)g_logging_ring.push(tlp);

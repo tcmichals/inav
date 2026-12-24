@@ -49,11 +49,12 @@ public:
 
     // Update live state reference — called by flight loop with current EKF3/sensor data.
     // Preserves received RC channel overrides across telemetry ticks.
-    void update_live_state(const MspLiveState& state) noexcept {
+    // RC set over MSP stays, unless the caller's RC comes from a receiver.
+    void update_live_state(const MspLiveState& state, bool rc_from_receiver = false) noexcept {
         InterruptGuard guard;
         auto rc_copy = live_state_.rc_channels;
         live_state_ = state;
-        live_state_.rc_channels = rc_copy;
+        if (!rc_from_receiver) live_state_.rc_channels = rc_copy;
     }
 
     // Read current 16-channel RC pulse widths (1000..2000 µs)

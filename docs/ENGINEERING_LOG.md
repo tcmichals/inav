@@ -708,7 +708,7 @@ This engineering log records design decisions, hardware trade-offs, architectura
 - **Changed**: UDP 9870 takes packets from this machine only. New options `--core N` (default 3) and `--stats`.
 - **Verification Evidence** (A7Z, `inav_e902` with the IMU at 4 kHz, `inav_linux_sbc --core 7 --stats`): IMU 4,036/s, compass 10/s, GPS 8/s with 13 satellites, MSP answers over the network. IMU samples missed in 7 s each: 0 idle, 0 with 7 and 0 with 8 cores loaded, 0 idle with `schedutil`. Latest sample against the fastest delivery: 177, 486, 834 and 278 us. 15 of 15 INAV tests pass on the PC.
 - **Not Verified**: absolute time from the IMU signal to the flight code; attitude against a reference; a long run.
-- **Still missing**: RC, motors, LEDs, arming and failsafe in `FlightEngine`.
+- **Still missing**: motors and LEDs.
 
 ---
 
@@ -727,3 +727,35 @@ This engineering log records design decisions, hardware trade-offs, architectura
 - **Fix** (`msp_protocol.*`, `msp_server.hpp`, `msp_transport.hpp`): version 9.1.1 and API 2.5, as the INAV source this port follows; an empty `!` frame for an unknown or refused request; status, analog, sensor status, active boxes, mixer, misc, feature, flash and GPS statistics in the layouts of INAV's `fc_msp.c`; altitude has its barometer field. Raw IMU values are the live ones.
 - **Verification Evidence**: reply sizes checked in `test_main.cpp`. On the A7Z a script sent the Configurator's connect requests over TCP and every reply had the right size. 15 of 15 INAV tests pass.
 - **Not Verified**: the Configurator program itself. Battery, load and serial ports are reported as empty; settings cannot be changed from it.
+
+---
+
+### [2026-12-23] Arming, Failsafe and RC in `FlightEngine`; First Arming on the Cubie A7Z
+- **Category**: `product-bug`
+- **Cause**: the tested control step (arming, failsafe, modes, PID, mixer) ran in SITL only. `FlightEngine`, which the A7Z and the Pico run, flew a forced return to home at half throttle from a fixed home, with no RC and no arming. Its output was discarded.
+- **Fix**: the step moved to `src/flight/flight_control.hpp` and both use it.
+  - RC is telemetry tag 6 (`src/drivers/rc/rc_tlp.hpp`, [SPEC-SITL-05]); a packet with one bad pulse is refused whole; 300 ms without one is no RC.
+  - No RC: sensors, attitude, MSP and the log run, arming is refused, motors 1000. MSP shows INAV's own arming flags.
+  - Gyro zero at start-up, as INAV: 2 s at rest, again if it moved, no arming before.
+  - Home as INAV (`updateHomePosition`): follows the vehicle until the first arming. Without a home or GPS, return to home does not start and failsafe lands.
+  - `watch_imu()`: 20 to 30 ms without an IMU sample stops the motors, 200 ms disarms.
+- **Found on the board**: armed with the throttle at zero, one motor output reached 1931 us, because the board stands tilted 4 degrees and the integrator ran away. Now INAV's rule without airmode: throttle under 1100 us stops the motors and clears the integrators, unless failsafe or navigation has the throttle. A running motor stays at 1080 us (INAV's 8 % idle) or above.
+- **Verification Evidence**: cases 16 and 17 in `test_arming_failsafe.cpp`, 12 to 14 in `test_estimator_engine.cpp`; 15 of 15 tests pass. A7Z, real sensors at 4,036 samples/s, bench RC packets from the board itself, no motors connected: refused without RC; armed and disarmed by the switch; RC loss went to failsafe; the E902 stopped and started twice while running: motors stopped, disarmed, connected again, and armed only after the switch went low and high.
+- **Not Verified**: RC from the FPGA's PWM decoder (not connected; nothing on the E902 reads it yet, and its channels 5 and 6 are not readable in the FPGA design); motor output; the Pico build with these changes; flight.
+
+---
+
+### [2026-12-23] Shared-Memory Link, the Mailbox Interrupt's Core, and a Limit for the Blackbox
+- **Link**: `inav_linux_sbc --link shm|rpmsg` (default `rpmsg`). `shm` takes the E902's packets from shared memory (AbstractX `[SPEC-SHM-01]`); without the `mbox-shmem` device it ends with an error and does not change to RPMsg by itself. The E902 firmware always writes shared memory, and RPMsg only while a Linux program uses it.
+- **Up to 2 ms late with `schedutil`**: the co-processor's mailbox interrupt ran on core 0. INAV now moves it to its own core at start (`LinuxRtHardener::move_interrupts`). A7Z, worst of each second: 1.7 to 2.7 ms before, 0.12 to 0.18 ms after. No sample was lost in either case. Moving the I2C interrupt instead did not help. What holds core 0 is not known: the kernel has no ftrace.
+- **Blackbox**: it had no total limit (about 14 MB a minute at 4 kHz, into memory on the A7Z). One run now keeps its newest 20 files of 10 MB, and starts after the files that are already there instead of adding to them. Files of earlier runs are never removed, so many restarts can still fill the disk.
+- **Verification Evidence**: 15 of 15 tests pass; the ring read on the A7Z through `/dev/mem`: 92,816 IMU samples, none lost or damaged.
+- **Not Verified**: INAV receiving through `--link shm` on the board (the kernel driver is not installed); shared memory under CPU load.
+
+---
+
+### [2026-12-23] The Shared-Memory Link Runs on the A7Z
+- **Result**: with the `mbox-shmem` driver installed, `inav_linux_sbc --link shm` gets IMU (4,036/s), compass (10/s) and GPS (8/s) from the E902. With 7 busy loops and `schedutil`, the latest sample of each second was 0.08 to 0.25 ms late; over RPMsg up to 3.1 ms, and over 1 ms in 16 of 117 seconds. No sample was lost on either link.
+- **Two AbstractX bugs fixed on the way** (its log has the details): the link could replay old samples, and a compass cut off in the middle of a byte stayed lost until the next power cycle.
+- **Still the default**: `rpmsg`. `shm` needs the driver and the new device-tree overlay.
+- **Not Verified**: the reason both links are about 0.5 ms late when the board is idle; more than a few minutes at a time; flight.
