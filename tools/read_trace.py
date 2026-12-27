@@ -8,7 +8,7 @@ spans, dropped, status, bad, off = collections.defaultdict(list), 0, None, 0, 0
 IMU_TO_MOTOR, INAV_TASK = 0xB0000001, 0xA000   # src/profile.hpp; a task id has the task number in its low 16 bits
 MAGIC = struct.pack("<I", event_streams.CTF_MAGIC)
 while (off := data.find(MAGIC, off)) >= 0 and off + 40 <= len(data):
-    size = struct.unpack_from("<I", data, off + 12)[0] // 8   # content size: AbstractX writes only that, whatever the packet size says
+    size = struct.unpack_from("<I", data, off + 12)[0] // 8   # content size: also right for traces from before 2026-12-27, whose packet size was wrong
     if size < 40: off += 4; bad += 1; continue
     packet = data[off:off + size]; off += size
     if (t := event_streams.decode_timeline(packet)):

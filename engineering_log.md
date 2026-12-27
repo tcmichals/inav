@@ -10,8 +10,8 @@
 * Same six flights, AbstractX's scheduler and INAV's own: hover drift 0.07 and 0.08 m; 5 m/s wind 0.39 and 0.43 m; return home 0.14 and 0.14 m from home; after RC loss 0.17 and 0.17 m. The simulator has no CPU load and no waiting, so this says nothing about which is faster.
 
 ## 2026-12-26: Profiling
-* **tool-bug** (AbstractX, not fixed): on Linux nobody sets the profiler's clock, so CPU times read zero. `src/profile.cpp` sets it here.
-* **tool-bug** (AbstractX, not fixed): the packet header says 1,024 bytes, but the file sink writes only the content (496). A reader that trusts the header skips two of three packets; ours did at first.
+* **tool-bug** (AbstractX, fixed there 2026-12-27): on Linux nobody sets the profiler's clock, so CPU times read zero. `src/profile.cpp` sets it here.
+* **tool-bug** (AbstractX, fixed there 2026-12-27): the packet header says 1,024 bytes, but the file sink writes only the content (496). A reader that trusts the header skips two of three packets; ours did at first.
 * One 45 s simulated hover on the PC, 84,599 control cycles, IMU packet to motor command: 3.6 us typical, 11.8 us for 99 %, 7.7 ms worst. About 70 took over 1 ms; the likely cause is other programs on the PC, not checked. Not a figure for the A7Z.
 
 ## 2026-12-27: First C++ part, the gyro filters

@@ -35,7 +35,7 @@ abstractx::Config profile::config() {
 }
 void profile::started() {
     if (!on()) return;
-    abstractx::stats::set_cycle_clock(real_ns, 1'000'000'000u);   // AbstractX sets none on Linux
+    abstractx::stats::set_cycle_clock(real_ns, 1'000'000'000u);   // the real clock, because the simulator replaces the one AbstractX uses
     const char* to = std::getenv("INAV_TRACE");
     if (std::strncmp(to, "udp:", 4) == 0) return;
     if (std::FILE* f = std::fopen((std::string(to) + ".names").c_str(), "w")) {   // task names for tools/read_trace.py
