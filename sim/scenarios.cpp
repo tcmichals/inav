@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] docs/SPECIFICATION.md
+// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] [SPEC-IR-29] docs/SPECIFICATION.md
 // Flights with a pass or fail result. INAV_SIM names the scenario. Expected values come from the movement of the aircraft.
 #include "profile.hpp"
 #include "abx_scheduler.hpp"
@@ -348,8 +348,8 @@ template <uint8_t kTag, int kEvery> void damage(pkt::Tlp64& t) {
 }
 Task<void> damaged_packets() {
     co_await climb_and_hold(12);
-    struct Item { const char* what; void (*alter)(pkt::Tlp64&); double tilt, away; };   // GPS: it follows a wrong place for a moment and comes back
-    for (const Item& i : {Item{"every 8th GPS packet damaged", damage<pkt::kGps, 8>, 15, 6}, Item{"every 5th compass packet damaged", damage<pkt::kMag, 5>, 5, 2},
+    struct Item { const char* what; void (*alter)(pkt::Tlp64&); double tilt, away; };
+    for (const Item& i : {Item{"every 8th GPS packet damaged", damage<pkt::kGps, 8>, 5, 2}, Item{"every 5th compass packet damaged", damage<pkt::kMag, 5>, 5, 2},
                           Item{"every 25th RC packet damaged", damage<pkt::kRc, 25>, 5, 2}, Item{"every 400th IMU packet damaged", damage<pkt::kImu, 400>, 5, 2}}) {
         std::printf("  %s\n", i.what);
         g_world.alter = i.alter;
@@ -358,21 +358,45 @@ Task<void> damaged_packets() {
         co_await wait(3);
     }
 }
-// INAV follows its GPS: with no barometer nothing else says where the aircraft is. These limits record that; they do not call it good.
+// The aircraft has no barometer: a false GPS must not take it along ([SPEC-IR-29]). Each fault stays for 20 s and then goes away again.
+sim::Vec g_false;                                 // m north, west, up
+double g_creep = 0;                          // m/s north
 Task<void> gps_jump() {
     co_await climb_and_hold(12);
-    g_world.alter = [](pkt::Tlp64& t) { if (t.wire.tag == pkt::kGps) pkt::put<int32_t>(t, 4, pkt::get<int32_t>(t, 4) + 4500); };
-    Seen s = co_await watch(20);
-    std::printf("  GPS position jumps 50 m north and stays there\n");
-    check(s.seconds > 19 && s.tilt < 40 && s.height_change < 2, "  flies on in one piece, largest tilt, deg", s.tilt);
-    near("  known weakness: it flies as far away as the GPS jumped, m", s.away, 50, 3);
-    g_world.alter = nullptr;
-    co_await wait(20);
-    g_world.alter = [](pkt::Tlp64& t) { if (t.wire.tag == pkt::kGps) pkt::put<int32_t>(t, 12, pkt::get<int32_t>(t, 12) + 300'000); };
-    s = co_await watch(30);
-    std::printf("  GPS height jumps up 300 m and stays there\n");
-    check(g_world.on_ground, "  known weakness: it flies into the ground, after s", s.seconds);
-    check(g_world.impact_speed < 4, "  impact, m/s", g_world.impact_speed);
+    g_world.alter = [](pkt::Tlp64& t) {
+        if (t.wire.tag != pkt::kGps) return;
+        g_false.x += g_creep * 0.125;
+        pkt::put<int32_t>(t, 4, pkt::get<int32_t>(t, 4) + int32_t(g_false.x / 0.0111319));
+        pkt::put<int32_t>(t, 8, pkt::get<int32_t>(t, 8) - int32_t(g_false.y / 0.0111319 / 0.677));
+        pkt::put<int32_t>(t, 12, pkt::get<int32_t>(t, 12) + int32_t(g_false.z * 1000));
+    };
+    struct Item { const char* what; sim::Vec to; double creep; };
+    for (const Item& i : {Item{"50 m north", {50, 0, 0}, 0}, Item{"5 km south-west", {-3500, 3500, 0}, 0}, Item{"300 m up", {0, 0, 300}, 0}, Item{"300 m down", {0, 0, -300}, 0},
+                          Item{"3 m up, just above the limit", {0, 0, 3}, 0}, Item{"creeps north with 5 m/s", {}, 5}}) {
+        const sim::Vec from = g_world.pos;
+        const uint32_t seen = flight::g_count.gps_false;
+        g_false = i.to; g_creep = i.creep;
+        std::printf("  the GPS position is false: %s\n", i.what);
+        const double far = i.creep != 0 ? 8 : 3;         // a creep is noticed late: 6 m of the 75 m were followed on 2026-12-27
+        check_holds(co_await watch(15), 15, 5, far, 3);
+        check(flight::g_count.gps_false > seen, "  noticed, times", flight::g_count.gps_false - seen);
+        g_false = {}; g_creep = 0;
+        check_holds(co_await watch(8), 8, 5, 3, 3);
+        check(std::hypot(g_world.pos.x - from.x, g_world.pos.y - from.y) < far, "  the GPS is right again: still at its place, m", std::hypot(g_world.pos.x - from.x, g_world.pos.y - from.y));
+    }
+}
+// The position jumps on the way home and stays false: it lands at home all the same.
+Task<void> gps_jump_rth() {
+    co_await fly_out();
+    mode(2000); co_await wait(2);
+    g_false = {60, -40, 80}; g_creep = 0;
+    g_world.alter = [](pkt::Tlp64& t) {
+        if (t.wire.tag != pkt::kGps) return;
+        pkt::put<int32_t>(t, 4, pkt::get<int32_t>(t, 4) + int32_t(g_false.x / 0.0111319));
+        pkt::put<int32_t>(t, 8, pkt::get<int32_t>(t, 8) - int32_t(g_false.y / 0.0111319 / 0.677));
+        pkt::put<int32_t>(t, 12, pkt::get<int32_t>(t, 12) + int32_t(g_false.z * 1000));
+    };
+    co_await land_at_home("return home with a GPS that jumped 72 m sideways and 80 m up");
 }
 template <int kAt> void hold_axis(pkt::Tlp64& t) { if (t.wire.tag == pkt::kImu) pkt::put_be16(t.wire.payload + kAt, 5); }
 Task<void> dead_axis() {
@@ -456,7 +480,7 @@ Task<void> main_task() {
     struct Item { const char* name; Task<void> (*fn)(); };
     static const Item items[] = {{"axes", axes}, {"hover", hover}, {"wind", wind}, {"sticks", sticks_test}, {"rth", rth}, {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short},
                                  {"switched_off", switched_off}, {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}, {"bad_messages", bad_messages},
-                                 {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"angle_mode", angle_mode},
+                                 {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"gps_jump_rth", gps_jump_rth}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"angle_mode", angle_mode},
                                  {"frame_heavy", other_aircraft}, {"frame_light", other_aircraft}, {"frame_slow_motors", other_aircraft}, {"frame_more_inertia", other_aircraft},
                                  {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"gusts", other_aircraft}};
     bool found = false;
@@ -464,6 +488,7 @@ Task<void> main_task() {
     if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
     if (!g_queue_overflows && flight::g_rx.rejected() != 0) check(false, "packets lost in the queue", flight::g_rx.rejected());
     const auto& c = flight::g_count;
+    if (g_world.alter == nullptr && g_name.find("damaged") == std::string::npos) check(c.gps_false == 0, "a good GPS is never called false, times", c.gps_false);
     std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6);
     std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");
     gyro_filters_report();

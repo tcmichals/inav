@@ -7,7 +7,7 @@ namespace flight {
 inline abstractx::coro::AsyncQueue<abstractx::Tlp64, 64> g_rx;   // packets for INAV
 using MotorSink = void (*)(const abstractx::Tlp64&);
 inline MotorSink g_motor_sink = nullptr;
-struct Counters { uint32_t imu, mag, gps, rc, unknown, motor_packets, no_imu_disarms, imu_old, imu_missed; };
+struct Counters { uint32_t imu, mag, gps, rc, unknown, motor_packets, no_imu_disarms, imu_old, imu_missed, gps_false; };
 inline Counters g_count{};
 inline int g_command_low = 9999, g_command_high = 0;   // range of the motor commands, for the tests
 }  // namespace flight

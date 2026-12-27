@@ -3,6 +3,7 @@
 // AbstractX in the place of INAV's scheduler ([SPEC-FLIGHT-15] item 3): coroutines wait for a packet or a time and then
 // run INAV's own task functions. All of it runs on one thread, so no two INAV functions ever overlap.
 #include "abx_scheduler.hpp"
+#include "gps_check.hpp"
 #include "profile.hpp"
 #include "realtime_setup.hpp"
 #include "abstractx/deadline.hpp"
@@ -68,6 +69,7 @@ private:
     uint32_t equal_[6]{};
 };
 DeadAxis dead_axis;
+GpsCheck gps_check;
 
 // IMU samples that never arrived, from the gaps between their time stamps: the E902 stamps its packets but does not number them ([SPEC-IR-15]).
 class MissedImuData {
@@ -121,7 +123,11 @@ Task<void> packets() {
             break;
         }
         case pkt::kGps: {
-            const port_gps_t g = pkt::parse_gps(t);
+            port_gps_t g = pkt::parse_gps(t);
+            port_status_t s;
+            port_status(&s);
+            gps_check(g, port_micros(), s.armed);
+            flight::g_count.gps_false = gps_check.jumps + gps_check.false_speeds;
             port_gps(&g);
             ++flight::g_count.gps;
             run(PORT_TASK_GPS);

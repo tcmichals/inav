@@ -101,7 +101,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-25]` What Wrong Data and Another Airframe Do Is Known
 * **Requirement**: simulated flights keep their place, within the limits in the test, with: damaged GPS, compass, RC and IMU packets; Linux held up for 30, 60 and 150 ms (the motors stop after 20 ms and start again in the air); weight +40 % and -30 %, motors half as fast, inertia doubled and halved; vibration of 100 deg/s and 2 g at 180 Hz; gusts of 2.5 m/s rms in 5 m/s wind.
 * **Requirement**: held up for 400 ms, it is disarmed in the air and the motors stay off ([SPEC-IR-11]).
-* **Known weakness, not fixed**: INAV follows a GPS that jumps. 50 m to the side: it flies 50 m away. 300 m up: it flies into the ground (2 m/s), because without a barometer nothing contradicts the GPS. The tests record this. Owner, 2026-12-27: do what INAV does, and no barometer.
+* **GPS jumps**: see [SPEC-IR-29].
 * **Limit**: the vibration reaches the sensor only as one sine; the airframe stays symmetrical. Real data can differ.
 * **Verified by**: `spec-change-review`; `fly_damaged_packets`, `fly_gps_jump`, `fly_stall_long`, `fly_angle_mode`, `fly_vibration`, `fly_gusts`
 * **Implementation Target**: `sim/scenarios.cpp`, `sim/world.cpp`
@@ -125,6 +125,16 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Limit**: every program and user on the board itself can still connect. With `INAV_LISTEN` there is no password.
 * **Verified by**: `spec-change-review`; `ports_closed`
 * **Implementation Target**: `src/ground_ports.c`
+
+### `[SPEC-IR-29]` A GPS Position That Jumps Does Not Take the Aircraft Along
+* **Why**: the aircraft has no barometer and must fly without one (owner, 2026-12-27). INAV has no check: in the simulator it flew 50 m after a jump of 50 m, and into the ground after 8.7 s when the height jumped up 300 m.
+* **Requirement**: while armed, a position more than 2.5 m + 5 m/s^2 * t^2 away from where the GPS's own speed (Doppler) says it must be, is false; t is the time since the last fix. The step is taken out, sideways and height each for themselves, and the flight goes on from where it is. When the GPS is back within the limit, it is used unchanged again.
+* **Requirement**: a speed that changes by more than 3 m/s + 10 m/s^2 * t is false; the last good one is used.
+* **Requirement**: a good GPS is never called false in any simulated flight. False ones are counted under `REFUSED` in the recording.
+* **Measured** (simulator, 2026-12-27): jumps of 50 m, 5 km, 300 m up and 300 m down: less than 0.1 m sideways and 0.5 m in height. Return home with a GPS that jumped 72 m sideways and 80 m up: landed 0.5 m from home.
+* **Limit**: which of the two positions was the true one is not known; the one before the jump is believed. If that was the false one, home is wrong by the jump. A position that creeps is noticed late: at 5 m/s the aircraft followed 6 m of 75 m; below about 0.8 m/s it is followed. A jump of 3 m in height moved it 2.8 m. After a gap without a fix the limit grows (after 5 s: 127 m). A GPS whose position and speed are false together is believed. The simulator's GPS has no slow wandering; a real one must be recorded first.
+* **Verified by**: `spec-change-review`; `fly_gps_jump`, `fly_gps_jump_rth`, `fly_damaged_packets`
+* **Implementation Target**: `src/gps_check.hpp`
 
 ### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
 * **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.

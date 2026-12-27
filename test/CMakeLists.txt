@@ -19,7 +19,7 @@ set_tests_properties(blackbox_same PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 set_tests_properties(storage_stops realtime_refused settings_safe PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 4)
 set(port 21000)
 foreach(s axes hover wind sticks rth rc_loss rc_loss_short imu_loss imu_frozen imu_stuck imu_dropped stall bad_values mag_loss gps_loss gps_and_rc_loss no_arm bad_packets bad_messages switched_off
-          damaged_packets gps_jump dead_axis stall_long angle_mode frame_heavy frame_light frame_slow_motors frame_more_inertia frame_less_inertia vibration gusts)
+          damaged_packets gps_jump gps_jump_rth dead_axis stall_long angle_mode frame_heavy frame_light frame_slow_motors frame_more_inertia frame_less_inertia vibration gusts)
     add_test(NAME fly_${s} COMMAND ${CMAKE_SOURCE_DIR}/test/run_scenario.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${s} ${port})
     set_tests_properties(fly_${s} PROPERTIES TIMEOUT 120)
     math(EXPR port "${port} + 10")
