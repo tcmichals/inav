@@ -106,9 +106,22 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Verified by**: `spec-change-review`; `fly_damaged_packets`, `fly_gps_jump`, `fly_stall_long`, `fly_angle_mode`, `fly_vibration`, `fly_gusts`
 * **Implementation Target**: `sim/scenarios.cpp`, `sim/world.cpp`
 
+### `[SPEC-IR-26]` The Settings File Is Always Whole
+* **Requirement**: the flight thread hands over a copy of the settings and never waits for the storage. A second thread writes them to `<file>.new`, waits until the storage has it (`fsync`), gives it the real name, and waits again. So after a power cut the file holds either the old or the new settings.
+* **Requirement**: when the program ends or starts again by itself, it waits for a save that is under way, at most 10 s. A failed save is said and leaves the old file.
+* **Requirement**: a file that can not be used is kept as `<file>.unusable`, not overwritten; the program starts with INAV's defaults, with which it does not arm ([SPEC-IR-22]).
+* **Limit**: checked by the order of the system calls, by slow and failing storage, and by killing the program; no power was cut on a real board. It relies on the file system and the SD card keeping their word about `fsync`. The ground station is not told when a save fails. Ended by SIGTERM or SIGKILL, a save under way is lost, the old file stays.
+* **Verified by**: `spec-change-review`; `settings_safe`
+* **Implementation Target**: `src/settings_file.cpp`, `src/settings_file_inav.c`
+
+### `[SPEC-IR-27]` What INAV's Linux Build Leaves Out Is Known
+* **Requirement**: every place where INAV asks `SITL_BUILD`, and what its Linux target switches off, is listed in [LINUX_DIFFERENCES.md](LINUX_DIFFERENCES.md) with what takes its place. What is missing is marked `owner` until the owner accepts it.
+* **Verified by**: `spec-change-review`; `linux_differences`
+* **Implementation Target**: `docs/LINUX_DIFFERENCES.md`
+
 ### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
 * **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.
-* **Verified by**: `spec-change-review`
+* **Verified by**: `spec-change-review`; `aircraft_program`
 * **Implementation Target**: `src/no_simulator.cpp`
 
 ### `[SPEC-IR-15]` Lost Packets Are Counted
@@ -121,7 +134,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-16]` Recording Never Holds Up the Flight Thread
 * **Requirement**: the recording of `INAV_TRACE` is written by a second thread ([SPEC-TRACE-11] in AbstractX). A storage that stops does not delay the flight thread; what does not fit into the ring is lost and counted.
 * **Requirement**: with `INAV_REALTIME`, that thread stays off the flight thread's core.
-* **Limit**: INAV's settings file is still written by the flight thread. Stopped with a signal, the program loses the last moments of the recording.
+* **Limit**: stopped with a signal, the program loses the last moments of the recording.
 * **Rule**: the flight thread never calls `fflush(nullptr)`: it waits for every open file, the recording's too.
 * **Verified by**: `spec-change-review`; `storage_stops`, `trace_is_complete`
 * **Implementation Target**: `src/profile.cpp`
@@ -172,4 +185,4 @@ The flights pass with the left column. A new aircraft starts with the right one.
 | `align_mag` | 0 degrees | 270 degrees, flipped |
 
 ## Not implemented yet
-Refusing to arm while the settings above are INAV's defaults. A settings file that survives a power cut while it is written (INAV overwrites it in place; a damaged one becomes the defaults). Thread priority, locked memory and a core of its own. What restarts the program after a crash, and in which order E902, FPGA and Linux start. Packets from the E902 over shared memory and motor packets back (stage 2 and 3), the RC and logging links, INAV's adaptive gyro filter (off by default) and the compass calibration check on Linux, settings for the notches (fixed values today), a distance sensor.
+Refusing to arm while the settings above are INAV's defaults. Thread priority, locked memory and a core of its own. What restarts the program after a crash, and in which order E902, FPGA and Linux start. Packets from the E902 over shared memory and motor packets back (stage 2 and 3), the RC and logging links, INAV's adaptive gyro filter (off by default) and the compass calibration check on Linux, settings for the notches (fixed values today), a distance sensor.

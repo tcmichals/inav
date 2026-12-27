@@ -468,6 +468,7 @@ Task<void> main_task() {
     std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");
     gyro_filters_report();
     if (!profile::finish()) std::printf("recording: not all of it could be written\n");
+    (void)abx_settings_finish();
     std::fflush(stdout);                     // not all files: the writer thread may hold the recording
     std::_Exit(g_failed ? 1 : 0);
 }

@@ -54,6 +54,13 @@ void port_blackbox_finish(void);
 bool abx_recording(void);
 void abx_blackbox(uint16_t log, uint32_t offset, const uint8_t *data, int size);   /* never waits; no room: lost and counted */
 
+/* ---- the settings file ---- */
+enum { ABX_SETTINGS_MAX = 32768 };
+int  abx_settings_load(const char *path, uint8_t *data, int size);   /* once. Bytes read; 0 = no file; -1 = can not be used */
+void abx_settings_set_aside(void);                    /* keeps an unusable file under another name */
+void abx_settings_save(const uint8_t *data, int size);   /* never waits */
+bool abx_settings_finish(void);                       /* before the program ends: waits; false = not saved */
+
 /* ---- simulated clock ---- */
 bool sim_enabled(void);
 bool sim_on_flight_thread(void);
