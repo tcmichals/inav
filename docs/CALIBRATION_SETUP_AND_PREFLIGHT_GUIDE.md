@@ -1,4 +1,6 @@
 # Master Calibration, Setup & Pre-Flight Field Guide
+
+> **Stopped 2026-12-26.** Written for the rewritten flight code. The program that will fly is INAV itself: use INAV Configurator and INAV's own guides.
 ## Distilled Knowledge from 10+ Years of INAV, Betaflight & Cleanflight Engineering
 
 > [!IMPORTANT]

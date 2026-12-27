@@ -1,5 +1,7 @@
 # Raspberry Pi RP2350 (Pico 2 / Pico 2 W) Target Platform Specification
 
+> **Parked 2026-12-26.** The Pico comes after INAV on the Cubie A7Z.
+
 ## 1. Dual-Core Architecture & Real-Time Isolation
 
 The Raspberry Pi RP2350 incorporates dual ARM Cortex-M33 cores (or dual Hazard3 RISC-V cores) running at 150 MHz (overclockable to 300+ MHz), 520 KB on-chip SRAM, and 3 Programmable I/O (PIO) blocks with 12 state machines.

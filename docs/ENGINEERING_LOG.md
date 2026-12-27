@@ -802,3 +802,9 @@ This engineering log records design decisions, hardware trade-offs, architectura
 - **Seen**: `UnitTests` and `EstimatorEngineTest` fail. The barometer change of 2026-12-26 was logged with "the full test run was not repeated"; this is what it would have shown.
 - **Cause**: the tests held the old weights, 0.35 per reading in place of INAV's 0.35 per second. One also let the barometer jump 50 m between two readings, which the new code refuses on purpose.
 - **Fix**: the climb is compared with 3.642 m, calculated from INAV's formulas apart from this code (ours: 3.641). The other test climbs at 5 m/s.
+
+### [2026-12-27] Login Details Were in This Public Repository
+- **Category**: `process-gap`
+- **Seen**: `TODO.md` held the test board's address, user and password, `docs/BUILD_GUIDE.md` an access point's password. Both are removed here and on `master`; older commits still hold them, so the board needs a new password.
+- **Which check should have caught it**: none existed. The `flight` repository's `tools/check_status.py` looks for them now.
+- **Also**: ten documents of the stopped code had no notice, among them the first-flight checklist, which said "100% Complete". They have one now.

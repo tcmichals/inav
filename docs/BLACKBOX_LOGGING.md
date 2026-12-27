@@ -1,5 +1,7 @@
 # High-Speed Blackbox Logging & BareCTF Streaming Specification
 
+> **Stopped 2026-12-26.** Describes the logging of the rewritten flight code.
+
 ## 1. Zero-CPU BareCTF Architecture
 
 Traditional flight controllers incur 15%–25% CPU overhead during flight to serialize, bit-pack, and write variable-length Blackbox records to SPI flash or SD cards.

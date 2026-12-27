@@ -1,5 +1,7 @@
 # INAV - navigation capable flight controller
 
+> **Stopped 2026-12-26.** Describes the rewritten flight code.
+
 # INAV Documentation
 > For documentation on using INAV, see our new docs site at [inavflight.github.io](https://inavflight.github.io/)
 

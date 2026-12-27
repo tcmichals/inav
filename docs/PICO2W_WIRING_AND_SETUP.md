@@ -1,5 +1,7 @@
 # Raspberry Pi Pico 2 W Flight Controller Wiring & Setup Guide
 
+> **Parked 2026-12-26.** The Pico comes after INAV on the Cubie A7Z. A Pico 2 W with Wi-Fi on is ruled out as flight controller.
+
 > [!IMPORTANT]
 > **TARGET HARDWARE**: Raspberry Pi Pico 2 W (RP2350 microcontroller with CYW43439 Wi-Fi/Bluetooth).
 > **FLIGHT CONTROL STACK**: `inav-abstractx` C++20 Zero-Allocation Engine.

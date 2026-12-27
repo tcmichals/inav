@@ -1,11 +1,8 @@
 # First Flight (Maiden) Airframe Testing Protocol
 
+> **Do not use this list for a flight.** It was written for the rewritten flight code, stopped 2026-12-26, on a Pico. The program that will fly has never run on the aircraft's board. What it still needs: `docs/SPECIFICATION.md` on this repository's `main` branch.
+
 > [!IMPORTANT]
-> **CURRENT READINESS STATUS**:
-> * **Software & Algorithmic Pipeline**: 100% Complete & Unit Tested (14/14 CppUTest Suites).
-> * **Hardware Simulation & Bench Register Testing**: 100% Passed (`pico2_hw_test`).
-> * **Physical Airframe Flight Status**: **PENDING PHYSICAL MAIDEN HOVER TEST**.
->
 > NEVER attach propellers until all Stage 1 (Bench & Props-Off) tests have passed with 100% certainty.
 
 ---

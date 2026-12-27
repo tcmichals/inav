@@ -1,5 +1,7 @@
 # SITL: INAV on the AbstractX TLP API, with no hardware
 
+> **Stopped 2026-12-26.** Describes the simulator of the rewritten flight code. The one in use is `sim/` on this repository's `main` branch.
+
 Status: **plan, nothing below is implemented yet** (2026-11-07). What exists today is described at the end.
 
 ## 1. Why

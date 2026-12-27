@@ -1,5 +1,7 @@
 # iNav Configurator Integration, MSP Protocol & CLI Engine
 
+> **Stopped 2026-12-26.** Describes the Configurator port of the rewritten flight code.
+
 ## 1. iNav Configurator Connection Guide
 
 `inav-abstractx` natively implements the **MultiWii Serial Protocol (MSP v1 and MSP v2)** ([`src/msp/msp_protocol.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/msp/msp_protocol.hpp)) and exposes an asynchronous TCP server on **Port 5760** ([`src/msp/msp_server.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/msp/msp_server.hpp)).

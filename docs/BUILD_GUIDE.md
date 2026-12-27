@@ -1,5 +1,7 @@
 # Comprehensive Build & Target Guide: Pico 2 W, Linux SITL & Linux SBC/FPGA
 
+> **Stopped 2026-12-26.** Builds the rewritten flight code. The program that will fly is on this repository's `main` branch.
+
 > [!IMPORTANT]
 > **WORKSPACE INTEGRATION (`flight`)**
 > `inav-abstractx` is part of the [`tcmichals/flight`](https://github.com/tcmichals/flight) repository workspace. The parent `flight` manifest (`default.xml`) manages the tested revisions of `inav`, `AbstractX`, `abstractx-fpga`, and `pio2`.

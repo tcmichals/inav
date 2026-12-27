@@ -1,5 +1,7 @@
 # Pico 2 W Pre-Connect Logging & TCP Telemetry Offload Architecture
 
+> **Parked 2026-12-26.** The Pico comes after INAV on the Cubie A7Z.
+
 > **Document Status**: Production Specification & Verification Standard  
 > **Target Hardware**: Raspberry Pi Pico 2 W (RP2350 Dual Cortex-M33 @ 150 MHz + Infineon CYW43439 802.11n Wi-Fi)  
 > **Primary Source References**:  
