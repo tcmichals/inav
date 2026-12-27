@@ -1,0 +1,29 @@
+# INAV's own code, run by AbstractX. Builds the AbstractX side here, then INAV with INAV's own CMake.
+cmake_minimum_required(VERSION 3.21)
+project(inav_real LANGUAGES C CXX ASM)
+set(ABSTRACTX_PATH "" CACHE PATH "AbstractX checkout")
+if(NOT EXISTS "${ABSTRACTX_PATH}/CMakeLists.txt")
+    message(FATAL_ERROR "Pass -DABSTRACTX_PATH=<AbstractX checkout>")
+endif()
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+set(CMAKE_CXX_STANDARD 20)
+add_subdirectory(${ABSTRACTX_PATH} abstractx)
+option(INAV_OWN_SCHEDULER "Comparison build with INAV's own scheduler" OFF)
+add_library(flight_abx STATIC src/abx_scheduler.cpp src/profile.cpp src/gyro_filters.cpp sim/world.cpp sim/scenarios.cpp)
+target_include_directories(flight_abx PUBLIC src sim)
+target_link_libraries(flight_abx PUBLIC abstractx_core abstractx_target_host abstractx_host_posix)
+
+set(libs "$<TARGET_FILE:flight_abx>" "$<TARGET_FILE:abstractx_host_posix>" "$<TARGET_FILE:abstractx_core>" "$<TARGET_LINKER_FILE:abstractx_target_linux>")
+set(INAV_BUILD ${CMAKE_BINARY_DIR}/inav)
+add_custom_target(inav ALL
+    COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{PATH}:${CMAKE_SOURCE_DIR}/.tools"
+        ${CMAKE_COMMAND} -S ${CMAKE_SOURCE_DIR}/external/inav -B ${INAV_BUILD} -DSITL=ON -DINAV_REAL_DIR=${CMAKE_SOURCE_DIR} -DINAV_OWN_SCHEDULER=${INAV_OWN_SCHEDULER}
+        "-DINAV_REAL_LIBS=-Wl,--start-group$<SEMICOLON>$<JOIN:${libs},$<SEMICOLON>>$<SEMICOLON>-Wl,--end-group"
+        -DCMAKE_PROJECT_INCLUDE=${CMAKE_SOURCE_DIR}/cmake/inav_hook.cmake
+    COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{PATH}:${CMAKE_SOURCE_DIR}/.tools" ${CMAKE_COMMAND} --build ${INAV_BUILD} --target SITL.elf -j3
+    DEPENDS flight_abx abstractx_host_posix abstractx_core abstractx_target_linux
+    VERBATIM USES_TERMINAL)
+enable_testing()
+add_subdirectory(test)

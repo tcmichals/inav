@@ -1,0 +1,60 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * The border between INAV (C) and AbstractX (C++). Units and directions: [SPEC-FLIGHT-17].
+ * Body axes: x forward, y left, z up. */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- C++ calls INAV ---- */
+typedef enum { PORT_TASK_GYRO, PORT_TASK_PID, PORT_TASK_RX, PORT_TASK_GPS, PORT_TASK_COMPASS } port_task_t;
+
+typedef struct {
+    int32_t lat_1e7, lon_1e7, alt_cm;
+    int16_t vel_ned_cms[3], ground_speed_cms;
+    uint16_t course_decideg, hdop, eph_cm, epv_cm;
+    uint8_t fix, sats;                      /* fix: 0 none, 2 = 2D, 3 = 3D */
+} port_gps_t;
+
+typedef struct {
+    bool armed, failsafe, rth, poshold, emergency_landing, gps_fix, mag_ok, height_ok, position_ok;
+    uint32_t arming_flags, tasks_run;
+    float roll_deg, pitch_deg, heading_deg; /* roll + right down, pitch + nose down, heading clockwise */
+    float pos_neu_cm[3];
+} port_status_t;
+
+void port_imu(const int16_t gyro[3], const int16_t acc[3]);
+void port_mag(const int16_t field[3]);
+void port_gps(const port_gps_t *g);
+void port_rc(const uint16_t *us, int count);
+
+int      port_task_index(port_task_t t);     /* index into INAV's cfTasks[] */
+int      port_task_count(void);
+bool     port_task_enabled(int index);
+uint32_t port_task_period_us(int index);
+const char *port_task_name(int index);
+uint64_t port_task_last_run_us(int index);
+void     port_run_task(int index);           /* runs INAV's own task function (and its check, if it has one) */
+uint32_t port_pid_divider(void);             /* IMU samples per control step */
+void     port_realtime_callbacks(void);
+void     port_disarm_no_imu(void);
+void     port_status(port_status_t *s);
+uint64_t port_micros(void);
+
+/* ---- INAV calls C++ ---- */
+void abx_run_once(void);                              /* takes the place of INAV's scheduler() */
+void abx_motors(const uint16_t *dshot, int count);    /* 0 = stop, 48..2047 = running */
+
+/* ---- simulated clock ---- */
+bool sim_enabled(void);
+bool sim_on_flight_thread(void);
+uint64_t sim_now_us(void);
+void sim_sleep_us(uint64_t us);
+void sim_settings_hook(void);                         /* called at the end of targetConfiguration() */
+void port_sim_settings(int failsafe_procedure, int failsafe_throttle);
+void port_sim_all_filters(void);
+#ifdef __cplusplus
+}
+#endif

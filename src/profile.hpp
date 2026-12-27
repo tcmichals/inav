@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// INAV in AbstractX's profiler ([SPEC-IR-05]): INAV_TRACE=<file> or INAV_TRACE=udp:<ip:port> turns it on.
+#pragma once
+#include "abstractx/abstractx.hpp"
+#include "abstractx/trace/event_trace.hpp"
+#include "abstractx/trace/runtime_stats.hpp"
+
+namespace profile {
+inline constexpr uint32_t kTask = 0xA0000000u;           // + INAV task number
+inline constexpr uint32_t kImuToMotor = 0xB0000001u;     // IMU packet taken from the queue to motor command
+abstractx::Config config();                              // for abstractx::init()
+void started();                                          // after abstractx::init()
+inline bool on() { return abstractx::events::g_events.timeline_on; }
+inline uint64_t now() { return abstractx::stats::now_cycles(); }
+inline void span(uint32_t id, uint64_t start) {
+    if (on()) abstractx::events::span(abstractx::events::kResume, id, start, now() - start);
+}
+}  // namespace profile

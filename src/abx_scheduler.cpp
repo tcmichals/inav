@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// AbstractX in the place of INAV's scheduler ([SPEC-FLIGHT-15] item 3): coroutines wait for a packet or a time and then
+// run INAV's own task functions. All of it runs on one thread, so no two INAV functions ever overlap.
+#include "abx_scheduler.hpp"
+#include "profile.hpp"
+#include "abstractx/deadline.hpp"
+#include "abstractx/host/posix_host.hpp"
+#include <cstdio>
+#include <cstdlib>
+
+using abstractx::coro::Task;
+bool sim_spawn_scenario();
+namespace {
+constexpr uint32_t kImuLostUs = 200'000;
+uint64_t g_last_imu_us = 0;
+uint32_t g_imu_since_pid = 0;
+
+uint64_t g_imu_taken = 0;   // profiler: when the IMU packet now being worked on was taken
+
+void run(int index) {
+    const uint64_t start = profile::on() ? profile::now() : 0;
+    port_run_task(index);
+    profile::span(profile::kTask + static_cast<uint32_t>(index), start);
+}
+void run(port_task_t t) { run(port_task_index(t)); }
+
+// Sensor and RC packets, in the order they arrive.
+Task<void> packets() {
+    for (;;) {
+        const pkt::Tlp64 t = co_await flight::g_rx.pop();
+        const uint8_t* p = t.wire.payload;
+        if (t.wire.type != static_cast<uint8_t>(abstractx::TlpType::DmaStream)) { ++flight::g_count.unknown; continue; }
+        switch (t.wire.tag) {
+        case pkt::kImu: {
+            const int16_t acc[3] = {pkt::be16(p + 2), pkt::be16(p + 4), pkt::be16(p + 6)};
+            const int16_t gyro[3] = {pkt::be16(p + 8), pkt::be16(p + 10), pkt::be16(p + 12)};
+            g_imu_taken = profile::on() ? profile::now() : 0;
+            port_imu(gyro, acc);
+            g_last_imu_us = port_micros();
+            ++flight::g_count.imu;
+            run(PORT_TASK_GYRO);                                   // always gyro first, then control
+            if (++g_imu_since_pid >= port_pid_divider()) {
+                g_imu_since_pid = 0;
+                run(PORT_TASK_PID);
+                port_realtime_callbacks();
+            }
+            break;
+        }
+        case pkt::kMag: {
+            const int16_t f[3] = {pkt::be16(p), pkt::be16(p + 2), pkt::be16(p + 4)};
+            port_mag(f);
+            ++flight::g_count.mag;
+            run(PORT_TASK_COMPASS);
+            break;
+        }
+        case pkt::kGps: {
+            const port_gps_t g = pkt::parse_gps(t);
+            port_gps(&g);
+            ++flight::g_count.gps;
+            run(PORT_TASK_GPS);
+            break;
+        }
+        case pkt::kRc: {
+            uint16_t us[pkt::kRcChannels];
+            std::memcpy(us, p, sizeof us);
+            port_rc(us, pkt::kRcChannels);
+            ++flight::g_count.rc;
+            run(PORT_TASK_RX);
+            break;
+        }
+        default: ++flight::g_count.unknown;                        // never read as another sensor
+        }
+    }
+}
+
+// One per INAV task. period 0 = the period INAV gave it. A sensor task that ran on a packet is not due yet.
+Task<int> periodic(int index, uint32_t fixed_period) {
+    auto& timer = abstractx::hal::get_timer_driver();
+    for (;;) {
+        const uint32_t period = fixed_period ? fixed_period : port_task_period_us(index);
+        const uint64_t due = port_task_last_run_us(index) + period, now = port_micros();
+        if (now >= due) {
+            run(index);
+            // a task that is off, or whose check said no, is asked again one period later
+            co_await timer.sleep_us_async(period);
+        } else {
+            co_await timer.sleep_us_async(static_cast<uint32_t>(due - now));
+        }
+    }
+}
+
+Task<void> imu_watch() {
+    auto& timer = abstractx::hal::get_timer_driver();
+    for (;;) {
+        co_await timer.sleep_us_async(5'000);
+        // Without IMU packets the control task does not run, so no motor command goes out either.
+        if (g_last_imu_us != 0 && port_micros() - g_last_imu_us > kImuLostUs) {
+            port_status_t s;
+            port_status(&s);
+            if (s.armed) { ++flight::g_count.no_imu_disarms; port_disarm_no_imu(); }
+        }
+    }
+}
+
+bool sim_spawn_dummy;
+// All of INAV's other tasks side by side, under one of AbstractX's 16 places for spawned coroutines.
+Task<int> tasks_from(int i) {
+    // the gyro and control tasks run on IMU packets only
+    while (i == port_task_index(PORT_TASK_GYRO) || i == port_task_index(PORT_TASK_PID)) ++i;
+    if (i >= port_task_count()) co_return 0;
+    uint32_t period = 0;
+    if (i == port_task_index(PORT_TASK_COMPASS)) period = 200'000;
+    if (i == port_task_index(PORT_TASK_GPS)) period = 20'000;
+    if (i == port_task_index(PORT_TASK_RX)) period = 10'000;
+    (void)co_await abstractx::coro::when_all(periodic(i, period), tasks_from(i + 1));   // never ends
+    co_return 0;
+}
+
+Task<void> inav_tasks() { (void)co_await tasks_from(0); }
+
+void start() {
+    bool ok = abstractx::init(profile::config()) && abstractx::spawn(packets(), "packets") && abstractx::spawn(imu_watch(), "imu_watch");
+    ok = ok && abstractx::spawn(inav_tasks(), "inav_tasks");
+    profile::started();
+    if (ok && sim_enabled()) ok = sim_spawn_scenario();
+    if (!ok) { std::fprintf(stderr, "AbstractX: could not start the INAV tasks\n"); std::exit(1); }
+}
+}  // namespace
+
+extern "C" void abx_run_once(void) {
+    static bool started = false;
+    if (!started) { started = true; start(); }
+    if (sim_enabled()) {
+        const uint64_t next = abstractx::step();
+        const uint64_t now = sim_now_us();
+        if (port_task_count() == 0) { if (next != 0) sim_sleep_us(10); return; }   // comparison build: INAV's scheduler waits
+        if (next > now) sim_sleep_us(next - now);      // stops early when a packet arrives
+        return;
+    }
+    // The host sleeps until a deadline or a wake; every 100 ms INAV's main loop gets its turn.
+    (void)abstractx::posix_host::run_until([](void*) noexcept { return false; }, nullptr, 100'000);
+}
+
+extern "C" void abx_motors(const uint16_t* dshot, int count) {
+    pkt::Tlp64 t = pkt::make(pkt::kMotors);
+    for (int i = 0; i < count; ++i) pkt::put<uint16_t>(t, static_cast<size_t>(2 * i), dshot[i]);
+    ++flight::g_count.motor_packets;
+    if (flight::g_motor_sink) flight::g_motor_sink(t);
+    if (g_imu_taken != 0) { profile::span(profile::kImuToMotor, g_imu_taken); g_imu_taken = 0; }
+}

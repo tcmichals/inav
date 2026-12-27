@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Flights with a pass or fail result. INAV_SIM names the scenario. Expected values come from the movement of the aircraft.
+#include "abx_scheduler.hpp"
+#include "world.hpp"
+#include <cstdio>
+#include "gyro_filters.h"
+#include <cstdlib>
+#include <string>
+
+using abstractx::coro::Task;
+using sim::g_world;
+void sim_run_packets();
+
+namespace {
+int g_failed = 0;
+const std::string g_name = std::getenv("INAV_SIM") ? std::getenv("INAV_SIM") : "";
+port_status_t st() { port_status_t s; port_status(&s); return s; }
+double wrap180(double d) { while (d > 180) d -= 360; while (d < -180) d += 360; return d; }
+
+void check(bool ok, const char* what, double value) {
+    std::printf("  %s %-62s %9.2f\n", ok ? "ok  " : "FAIL", what, value);
+    if (!ok) ++g_failed;
+}
+void near(const char* what, double value, double want, double tol) { check(std::fabs(value - want) <= tol, what, value); }
+auto wait(double s) { return abstractx::hal::get_timer_driver().sleep_us_async(static_cast<uint32_t>(s * 1e6)); }
+void show(const char* when) {
+    const auto s = st();
+    std::printf("[%7.2f s] %-22s height %6.2f  north %7.2f  east %7.2f  roll %6.1f pitch %6.1f heading %5.1f  armed %d flags %08x\n", sim_now_us() * 1e-6, when,
+                g_world.pos.z, g_world.pos.x, -g_world.pos.y, g_world.roll_deg(), g_world.pitch_deg(), g_world.heading_deg(), s.armed, s.arming_flags);
+}
+void mode(int us) { g_world.rc[5] = static_cast<uint16_t>(us); }     // 1000 angle, 1500 position hold, 2000 return home
+void sticks(int a, int e, int t, int r) { g_world.rc[0] = uint16_t(a); g_world.rc[1] = uint16_t(e); g_world.rc[2] = uint16_t(t); g_world.rc[3] = uint16_t(r); }
+
+Task<void> arm() {
+    co_await wait(12);                       // gyro zero, GPS
+    show("before arming");
+    check(!st().armed && g_world.command[0] == 0, "motors stopped while disarmed", g_world.command[0]);
+    g_world.rc[4] = 2000;
+    co_await wait(0.5);
+    show("armed");
+    check(st().armed, "INAV armed (value: INAV's arming flags)", st().arming_flags);
+}
+Task<void> climb_and_hold(double height) {
+    co_await arm();
+    sticks(1500, 1500, 1600, 1500);
+    for (int i = 0; i < 400 && g_world.pos.z < height; ++i) co_await wait(0.05);
+    sticks(1500, 1500, 1500, 1500);
+    co_await wait(0.5);                      // INAV takes the throttle stick at switch-on as "hold this height"
+    mode(1500);
+    co_await wait(8);
+    show("position hold");
+    check(st().poshold, "position hold is on", st().poshold);
+    check(!g_world.on_ground && g_world.pos.z > height - 2, "really flying, height m", g_world.pos.z);
+}
+
+// On a stand, turned by hand: INAV's angles follow the real ones.
+Task<void> axes() {
+    g_world.held = true;
+    co_await wait(12);
+    near("level: roll", st().roll_deg, 0, 1.5);
+    near("level: pitch", st().pitch_deg, 0, 1.5);
+    near("facing north: heading", wrap180(st().heading_deg), 0, 4);
+    const double q = M_PI / 180;
+    g_world.held_rate = {40 * q, 0, 0};  co_await wait(0.5); g_world.held_rate = {}; co_await wait(1);
+    near("right side down 20 deg: roll", st().roll_deg, 20, 1.5);
+    near("right side down 20 deg: pitch", st().pitch_deg, 0, 1.5);
+    g_world.held_rate = {-40 * q, 0, 0}; co_await wait(0.5); g_world.held_rate = {}; co_await wait(1);
+    g_world.held_rate = {0, 40 * q, 0};  co_await wait(0.5); g_world.held_rate = {}; co_await wait(1);
+    near("nose down 20 deg: pitch", st().pitch_deg, 20, 1.5);
+    g_world.held_rate = {0, -40 * q, 0}; co_await wait(0.5); g_world.held_rate = {}; co_await wait(1);
+    g_world.held_rate = {0, 0, -90 * q}; co_await wait(1); g_world.held_rate = {}; co_await wait(3);
+    near("turned right to east: heading", st().heading_deg, 90, 4);
+    g_world.held_rate = {0, 0, -90 * q}; co_await wait(1); g_world.held_rate = {}; co_await wait(3);
+    near("turned right to south: heading", st().heading_deg, 180, 4);
+}
+Task<void> hover() {
+    co_await climb_and_hold(5);
+    const double h = g_world.pos.z, n = g_world.pos.x, w = g_world.pos.y;
+    double drift = 0, dh = 0;
+    for (int i = 0; i < 200; ++i) { co_await wait(0.1); drift = std::max(drift, std::hypot(g_world.pos.x - n, g_world.pos.y - w)); dh = std::max(dh, std::fabs(g_world.pos.z - h)); }
+    show("20 s later");
+    check(drift < 1.5, "20 s position hold: largest drift, m", drift);
+    check(dh < 1.5, "20 s position hold: largest height change, m", dh);
+    near("INAV's own height agrees, m", st().pos_neu_cm[2] / 100, g_world.pos.z, 1.0);
+}
+Task<void> wind() {
+    co_await climb_and_hold(8);
+    const double n = g_world.pos.x, w = g_world.pos.y;
+    g_world.wind = {-3, 4, 0};               // 5 m/s
+    co_await wait(20);
+    show("20 s in 5 m/s wind");
+    check(std::hypot(g_world.pos.x - n, g_world.pos.y - w) < 2.5, "position after 20 s of 5 m/s wind, m away", std::hypot(g_world.pos.x - n, g_world.pos.y - w));
+}
+Task<void> sticks_test() {
+    co_await climb_and_hold(10);
+    const double e0 = -g_world.pos.y;
+    sticks(1700, 1500, 1500, 1500); co_await wait(2);
+    check(g_world.roll_deg() > 3, "stick right: right side goes down, deg", g_world.roll_deg());
+    check(-g_world.pos.y - e0 > 1, "stick right, facing north: flies east, m", -g_world.pos.y - e0);
+    sticks(1500, 1500, 1500, 1500); co_await wait(5);
+    const double n0 = g_world.pos.x;
+    sticks(1500, 1700, 1500, 1500); co_await wait(2);
+    check(g_world.pitch_deg() > 3, "stick forward: nose goes down, deg", g_world.pitch_deg());
+    check(g_world.pos.x - n0 > 1, "stick forward, facing north: flies north, m", g_world.pos.x - n0);
+    sticks(1500, 1500, 1500, 1500); co_await wait(5);
+    const double h0 = g_world.heading_deg();
+    sticks(1500, 1500, 1500, 1700); co_await wait(1);
+    check(wrap180(g_world.heading_deg() - h0) > 10, "yaw stick right: turns clockwise, deg", wrap180(g_world.heading_deg() - h0));
+    sticks(1500, 1500, 1500, 1500); co_await wait(3);
+    check(st().armed && g_world.pos.z > 5, "still flying, height m", g_world.pos.z);
+}
+Task<void> fly_out() {
+    co_await climb_and_hold(12);
+    sticks(1700, 1850, 1500, 1600); co_await wait(3);   // away, and turned
+    sticks(1600, 1850, 1500, 1500); co_await wait(8);
+    sticks(1500, 1500, 1500, 1500); co_await wait(3);
+    show("away from home");
+    check(g_world.distance() > 20, "distance from home before the test, m", g_world.distance());
+}
+Task<void> land_at_home(const char* what) {
+    double limit = 0;
+    while (limit < 180 && st().armed) { co_await wait(0.5); limit += 0.5; }
+    show("end");
+    std::printf("  %s\n", what);
+    check(g_world.distance() < 4, "landed this far from home, m", g_world.distance());
+    check(g_world.on_ground, "on the ground", g_world.pos.z);
+    check(!st().armed, "INAV disarmed after landing", st().armed);
+    check(g_world.impact_speed < 1.5, "touchdown speed, m/s", g_world.impact_speed);
+}
+Task<void> rth() { co_await fly_out(); mode(2000); co_await wait(1); check(st().rth, "return home is on", st().rth); co_await land_at_home("return home by switch"); }
+Task<void> rc_loss() {
+    co_await fly_out();
+    g_world.rc_on = false; co_await wait(2.5);
+    check(st().failsafe && st().rth, "RC lost: INAV's failsafe returns home", st().failsafe);
+    co_await land_at_home("return home after RC loss");
+}
+Task<void> rc_loss_short() {
+    co_await climb_and_hold(8);
+    g_world.rc_on = false; co_await wait(0.3); g_world.rc_on = true; co_await wait(3);
+    check(st().armed && !st().failsafe, "0.3 s without RC: keeps flying, no failsafe", st().failsafe);
+    check(g_world.pos.z > 5, "height, m", g_world.pos.z);
+}
+Task<void> imu_loss() {
+    co_await climb_and_hold(5);
+    g_world.imu_on = false;
+    const uint32_t before = flight::g_count.motor_packets;
+    co_await wait(0.02);
+    check(flight::g_count.motor_packets - before <= 1, "IMU lost: motor commands sent after that", flight::g_count.motor_packets - before);
+    co_await wait(0.23);
+    check(!st().armed, "IMU lost for 0.25 s: disarmed", st().armed);
+    g_world.imu_on = true; co_await wait(1);
+    check(!st().armed && g_world.command[0] == 0, "IMU back: motors stay off", g_world.command[0]);
+}
+Task<void> mag_loss() {
+    co_await climb_and_hold(8);
+    check(st().mag_ok, "compass good before", st().mag_ok);
+    g_world.mag_on = false; co_await wait(0.5);
+    check(!st().mag_ok, "compass lost: INAV says unhealthy", st().mag_ok);
+    co_await wait(10);
+    show("10 s without compass");
+    check(g_world.pos.z > 5 && st().armed, "still flying 10 s later, height m", g_world.pos.z);
+}
+Task<void> gps_loss() {
+    co_await climb_and_hold(8);
+    g_world.gps_on = false; co_await wait(3);
+    show("3 s without GPS");
+    check(!st().gps_fix, "GPS lost: INAV drops the fix", st().gps_fix);
+    mode(1000); co_await wait(1);
+    check(std::fabs(g_world.roll_deg()) < 5 && std::fabs(g_world.pitch_deg()) < 5, "angle mode still level, deg", g_world.roll_deg());
+}
+Task<void> gps_and_rc_loss() {
+    co_await climb_and_hold(8);
+    g_world.gps_on = false; co_await wait(4);
+    g_world.rc_on = false;
+    double t = 0;
+    while (t < 120 && !g_world.on_ground) { co_await wait(0.5); t += 0.5; }
+    show("GPS and RC lost");
+    check(g_world.on_ground, "came down after, s", t);
+    // Without GPS and barometer nothing measures height: INAV integrates the accelerometer and falls faster than it
+    // thinks (3.4 m/s here, 2026-12-26). This limit records that; it does not call it a soft landing.
+    check(g_world.impact_speed < 4, "touchdown speed, m/s (hard: no height sensor left)", g_world.impact_speed);
+}
+Task<void> no_arm() {                        // each reason INAV must refuse
+    g_world.gps_on = false;                  // never had a position
+    co_await wait(12);
+    g_world.rc[4] = 2000; co_await wait(0.5);
+    check(!st().armed, "no GPS since start: refused", st().armed);
+    g_world.rc[4] = 1000; g_world.gps_on = true; co_await wait(8);
+    g_world.rc[2] = 1500; co_await wait(0.2); g_world.rc[4] = 2000; co_await wait(0.5);
+    check(!st().armed, "throttle up: refused", st().armed);
+    g_world.rc[4] = 1000; g_world.rc[2] = 1000; g_world.mag_on = false; co_await wait(5);
+    g_world.rc[4] = 2000; co_await wait(0.5);
+    check(!st().armed, "no compass: refused", st().armed);
+    g_world.rc[4] = 1000; g_world.mag_on = true; co_await wait(2);
+    g_world.rc[4] = 2000; co_await wait(0.5);
+    check(st().armed, "everything good again: arms", st().armed);
+}
+Task<void> bad_packets() {
+    co_await climb_and_hold(5);
+    for (int i = 0; i < 200; ++i) {
+        pkt::Tlp64 t = pkt::make(static_cast<pkt::Tag>(9 + i % 40));
+        for (auto& b : t.wire.payload) b = 0x7F;
+        (void)flight::g_rx.try_push(t);
+        co_await wait(0.01);
+    }
+    check(flight::g_count.unknown == 200, "unknown packets counted and dropped", flight::g_count.unknown);
+    check(st().armed && std::fabs(g_world.roll_deg()) < 5 && g_world.pos.z > 3, "still flying level, height m", g_world.pos.z);
+}
+
+Task<void> main_task() {
+    sim_run_packets();
+    std::printf("scenario %s\n", g_name.c_str());
+    struct Item { const char* name; Task<void> (*fn)(); };
+    static const Item items[] = {{"axes", axes}, {"hover", hover}, {"wind", wind}, {"sticks", sticks_test}, {"rth", rth}, {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short},
+                                 {"imu_loss", imu_loss}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}};
+    bool found = false;
+    for (const auto& i : items) if (g_name == i.name) { found = true; co_await i.fn(); }
+    if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
+    if (flight::g_rx.rejected() != 0) check(false, "packets lost in the queue", flight::g_rx.rejected());
+    const auto& c = flight::g_count;
+    std::printf("  packets: imu %u compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s\n", c.imu, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6);
+    std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");
+    gyro_filters_report();
+    std::fflush(nullptr);                    // also the trace file
+    std::_Exit(g_failed ? 1 : 0);
+}
+}  // namespace
+
+bool sim_spawn_scenario() { return abstractx::spawn(main_task(), "scenario"); }
+extern "C" void sim_settings_hook(void) { const char* t = std::getenv("INAV_SIM_FAILSAFE_THROTTLE");
+    port_sim_settings(2 /* return home */, t ? std::atoi(t) : 1370);
+    if (std::getenv("INAV_SIM_ALL_FILTERS")) port_sim_all_filters();
+ }

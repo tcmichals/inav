@@ -1,0 +1,232 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * INAV-side half of the adapter ([SPEC-FLIGHT-17]). The __wrap_ functions stand in for INAV's simulated drivers through the
+ * linker (--wrap), so INAV's files stay as they are. Unlike those, these report "no new data" when there is none. */
+// @from inav target/SITL/config.c: targetConfiguration | different [SPEC-IR-02]: our settings
+// @from inav drivers/accgyro/accgyro_fake.c: fakeGyroDetect, fakeAccDetect | different [SPEC-IR-02]: values come from IMU packets
+// @from inav drivers/compass/compass_fake.c: fakeMagDetect | different [SPEC-IR-02]: values come from compass packets
+// @from inav io/gps_fake.c: gpsFakeHandle | different [SPEC-IR-02]: values come from GPS packets
+// @from inav flight/mixer.c: writeMotors | different [SPEC-IR-02]: scales motor[] to DShot and sends a packet; INAV's Linux version is empty
+// @from inav target/SITL/target.c: lockMainPID | different [SPEC-IR-02]: always true, one thread runs everything
+#include <math.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include "platform.h"
+#include "common/axis.h"
+#include "common/maths.h"
+#include "config/feature.h"
+#include "drivers/accgyro/accgyro.h"
+#include "drivers/compass/compass.h"
+#include "drivers/time.h"
+#include "fc/config.h"
+#include "fc/fc_core.h"
+#include "fc/rc_controls.h"
+#include "fc/rc_modes.h"
+#include "fc/runtime_config.h"
+#include "flight/failsafe.h"
+#include "flight/imu.h"
+#include "flight/mixer.h"
+#include "flight/mixer_profile.h"
+#include "io/gps.h"
+#include "io/gps_private.h"
+#include "io/serial.h"
+#include "navigation/navigation.h"
+#include "navigation/navigation_private.h"
+#include "rx/rx.h"
+#include "rx/sim.h"
+#include "sensors/acceleration.h"
+#include "sensors/barometer.h"
+#include "sensors/battery.h"
+#include "sensors/compass.h"
+#include "sensors/gyro.h"
+#include "sensors/sensors.h"
+#include "inav_port.h"
+
+uint32_t port_tasks_run(void);
+
+/* ---- IMU: ICM-42688-P counts, +-2000 deg/s and +-16 g ---- */
+static int16_t gyroRaw[3], accRaw[3];
+static bool imuSeen, gyroFresh;
+void port_imu(const int16_t g[3], const int16_t a[3])
+{
+    memcpy(gyroRaw, g, sizeof gyroRaw);
+    memcpy(accRaw, a, sizeof accRaw);
+    imuSeen = gyroFresh = true;
+}
+static void gyroInitFn(gyroDev_t *d) { UNUSED(d); }
+static bool gyroStatusFn(gyroDev_t *d) { UNUSED(d); return true; }
+static bool gyroTempFn(gyroDev_t *d, int16_t *t) { UNUSED(d); UNUSED(t); return false; }
+static bool gyroReadFn(gyroDev_t *d)
+{
+    if (!gyroFresh) return false;
+    gyroFresh = false;
+    for (int i = 0; i < 3; i++) d->gyroADCRaw[i] = gyroRaw[i];
+    return true;
+}
+bool __wrap_fakeGyroDetect(gyroDev_t *d)
+{
+    d->initFn = gyroInitFn;
+    d->intStatusFn = gyroStatusFn;
+    d->readFn = gyroReadFn;
+    d->temperatureFn = gyroTempFn;
+    d->scale = 1.0f / 16.4f;
+    d->gyroAlign = ALIGN_DEFAULT;
+    return true;
+}
+static void accInitFn(accDev_t *d) { d->acc_1G = 2048; }
+static bool accReadFn(accDev_t *d)
+{
+    if (!imuSeen) return false;
+    for (int i = 0; i < 3; i++) d->ADCRaw[i] = accRaw[i];
+    return true;
+}
+bool __wrap_fakeAccDetect(accDev_t *d)
+{
+    d->initFn = accInitFn;
+    d->readFn = accReadFn;
+    d->accAlign = ALIGN_DEFAULT;
+    return true;
+}
+
+/* ---- compass ---- */
+static int16_t magRaw[3];
+static bool magFresh;
+void port_mag(const int16_t f[3]) { memcpy(magRaw, f, sizeof magRaw); magFresh = true; }
+static bool magInitFn(magDev_t *d) { UNUSED(d); return true; }
+static bool magReadFn(magDev_t *d)
+{
+    if (!magFresh) return false;
+    magFresh = false;
+    for (int i = 0; i < 3; i++) d->magADCRaw[i] = magRaw[i];
+    return true;
+}
+bool __wrap_fakeMagDetect(magDev_t *d) { d->init = magInitFn; d->read = magReadFn; return true; }
+
+/* ---- GPS ---- */
+static bool gpsFresh;
+void port_gps(const port_gps_t *g)
+{
+    gpsSolDRV.fixType = g->fix >= 3 ? GPS_FIX_3D : g->fix == 2 ? GPS_FIX_2D : GPS_NO_FIX;
+    gpsSolDRV.numSat = g->sats;
+    gpsSolDRV.llh.lat = g->lat_1e7;
+    gpsSolDRV.llh.lon = g->lon_1e7;
+    gpsSolDRV.llh.alt = g->alt_cm;
+    memcpy(gpsSolDRV.velNED, g->vel_ned_cms, sizeof gpsSolDRV.velNED);
+    gpsSolDRV.groundSpeed = g->ground_speed_cms;
+    gpsSolDRV.groundCourse = g->course_decideg;
+    gpsSolDRV.hdop = g->hdop;
+    gpsSolDRV.eph = g->eph_cm;
+    gpsSolDRV.epv = g->epv_cm;
+    gpsSolDRV.flags.validVelNE = gpsSolDRV.flags.validVelD = true;
+    gpsSolDRV.flags.validEPE = g->eph_cm && g->epv_cm;
+    gpsFresh = true;
+}
+void __wrap_gpsFakeHandle(void)
+{
+    if (!gpsFresh) return;            /* no solution: INAV's own timeout runs */
+    gpsFresh = false;
+    gpsProcessNewDriverData();
+    gpsProcessNewSolutionData(false);
+}
+
+/* ---- RC ---- */
+void port_rc(const uint16_t *us, int count) { rxSimSetChannelValue((uint16_t *)us, count); }
+
+/* ---- motors: INAV's own DShot scaling (flight/mixer.c, not compiled for Linux) ---- */
+void __real_writeMotors(void);
+void __wrap_writeMotors(void)
+{
+    __real_writeMotors();
+    uint16_t out[4] = { 0 };
+    const int idle = getThrottleIdleValue(), low = motorConfig()->mincommand, high = getMaxThrottle();
+    for (int i = 0; i < 4 && i < getMotorCount(); i++) {
+        if (motor[i] >= idle) out[i] = constrain((int)scaleRangef(motor[i], low, high, DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE), DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE);
+    }
+    abx_motors(out, 4);
+}
+/* INAV's Linux build lets a desktop simulator hold this lock; nobody holds it here. */
+bool __wrap_lockMainPID(void) { return true; }
+
+void port_disarm_no_imu(void) { if (ARMING_FLAG(ARMED)) disarm(DISARM_FAILSAFE); }
+
+/* ---- settings of this aircraft: replaces target/SITL/config.c ---- */
+static void mode(int slot, boxId_e box, int aux, int from, int to)
+{
+    modeActivationCondition_t *m = modeActivationConditionsMutable(slot);
+    m->modeId = box;
+    m->auxChannelIndex = aux;
+    m->range.startStep = CHANNEL_VALUE_TO_STEP(from);
+    m->range.endStep = CHANNEL_VALUE_TO_STEP(to);
+}
+void targetConfiguration(void)
+{
+    serialConfigMutable()->portConfigs[1].functionMask = FUNCTION_MSP;
+    serialConfigMutable()->portConfigs[1].msp_baudrateIndex = BAUD_57600;
+    featureClear(FEATURE_VBAT | FEATURE_CURRENT_METER | FEATURE_OSD);
+    featureSet(FEATURE_GPS);
+    rxConfigMutable()->receiverType = RX_TYPE_SIM;       /* channels come from port_rc() */
+    gpsConfigMutable()->provider = GPS_FAKE;             /* solutions come from port_gps() */
+    barometerConfigMutable()->baro_hardware = BARO_NONE;
+    /* roll, pitch, yaw as INAV's quad X preset: 1 rear right, 2 front right, 3 rear left, 4 front left */
+    static const motorMixer_t quadX[4] = { {1, -1, 1, -1}, {1, -1, -1, 1}, {1, 1, 1, 1}, {1, 1, -1, -1} };
+    for (int i = 0; i < 4; i++) *primaryMotorMixerMutable(i) = quadX[i];
+    /* channel 5: arm. channel 6: low angle, middle position hold, high return home */
+    mode(0, BOXARM, 0, 1700, 2100);
+    mode(1, BOXANGLE, 1, 900, 2100);
+    mode(2, BOXNAVPOSHOLD, 1, 1300, 1700);
+    mode(3, BOXNAVRTH, 1, 1700, 2100);
+    if (sim_enabled()) sim_settings_hook();
+}
+/* What a pilot would set after calibration and a hover: values of the simulated aircraft. */
+void port_sim_settings(int procedure, int throttle)
+{
+    accelerometerConfigMutable()->accZero.raw[X] = 1;    /* the simulated accelerometer has this offset */
+    compassConfigMutable()->mag_align = CW0_DEG;         /* INAV assumes 270 deg flipped unless told; the real mounting is open */
+    batteryProfilesMutable(0)->nav.mc.hover_throttle = 1390;
+    batteryProfilesMutable(0)->failsafe_throttle = throttle;
+    failsafeConfigMutable()->failsafe_procedure = procedure;
+}
+/* Every gyro filter this build has, so that one flight goes through all of them. */
+void port_sim_all_filters(void)
+{
+    gyroConfigMutable()->gyroLuluEnabled = true;
+    gyroConfigMutable()->gyroFilterMode = GYRO_FILTER_MODE_DYNAMIC;
+}
+
+void port_status(port_status_t *s)
+{
+    memset(s, 0, sizeof *s);
+    s->armed = ARMING_FLAG(ARMED);
+    s->failsafe = FLIGHT_MODE(FAILSAFE_MODE);
+    s->rth = FLIGHT_MODE(NAV_RTH_MODE);
+    s->poshold = FLIGHT_MODE(NAV_POSHOLD_MODE);
+    s->emergency_landing = navigationIsExecutingAnEmergencyLanding();
+    s->gps_fix = STATE(GPS_FIX);
+    s->mag_ok = compassIsHealthy();
+    s->height_ok = posControl.flags.estAltStatus >= EST_USABLE;
+    s->position_ok = posControl.flags.estPosStatus >= EST_USABLE;
+    s->arming_flags = armingFlags;
+    s->tasks_run = port_tasks_run();
+    s->roll_deg = attitude.values.roll / 10.0f;
+    s->pitch_deg = attitude.values.pitch / 10.0f;
+    s->heading_deg = attitude.values.yaw / 10.0f;
+    for (int i = 0; i < 3; i++) s->pos_neu_cm[i] = getEstimatedActualPosition(i);
+}
+
+/* ---- simulated clock ---- */
+int __real_clock_gettime(clockid_t id, struct timespec *t);
+int __wrap_clock_gettime(clockid_t id, struct timespec *t)
+{
+    if (id != CLOCK_MONOTONIC || !sim_enabled()) return __real_clock_gettime(id, t);
+    const uint64_t us = sim_now_us();
+    t->tv_sec = us / 1000000;
+    t->tv_nsec = (us % 1000000) * 1000;
+    return 0;
+}
+int __real_usleep(useconds_t us);
+int __wrap_usleep(useconds_t us)
+{
+    if (!sim_enabled() || !sim_on_flight_thread()) return __real_usleep(us);
+    sim_sleep_us(us);
+    return 0;
+}

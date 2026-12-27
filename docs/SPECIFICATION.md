@@ -1,0 +1,60 @@
+# INAV run by AbstractX: requirements
+
+The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. This file only holds what this program adds.
+
+### `[SPEC-IR-01]` INAV Is the Pinned Commit
+* **Requirement**: `external/inav` is exactly `940b9281bbefb06b85d442ac5b456c81ae8672c9` plus the patches listed in `patches/README.md` (none today). A file left out of the build is listed there too.
+* **Verified by**: `spec-change-review`; `test/check_inav_unchanged.sh`
+* **Implementation Target**: `cmake/inav_hook.cmake`
+
+### `[SPEC-IR-02]` INAV Calls Our Drivers
+* **Requirement**: gyro, accelerometer, compass, GPS and motor output go through `src/inav_glue.c`. They are swapped in by the linker (`--wrap`), so link-time optimization stays off: with it on, the linker ignores `--wrap` and INAV runs on its own fake sensors without an error.
+* **Verified by**: `spec-change-review`; `test/check_replacements.sh`
+* **Implementation Target**: `src/inav_glue.c`
+
+### `[SPEC-IR-03]` AbstractX Runs INAV's Tasks
+* **Requirement**: an IMU packet runs the gyro task, then on every second packet the control task. Other packets run their own task. All remaining INAV tasks run at INAV's periods. Everything runs on one thread. 200 ms without an IMU packet disarms.
+* **Verified by**: `spec-change-review`; the flights in `sim/scenarios.cpp`
+* **Implementation Target**: `src/abx_scheduler.cpp`
+
+### `[SPEC-IR-04]` Same Flying as INAV's Own Scheduler
+* **Requirement**: the same simulated flights with `-DINAV_OWN_SCHEDULER=ON` give the same results, within the noise of the simulated sensors.
+* **Verified by**: `spec-change-review`; the comparison in `engineering_log.md`
+* **Implementation Target**: `src/scheduler_own.c`
+
+### `[SPEC-IR-05]` INAV in AbstractX's Profiler
+* **Requirement**: with `INAV_TRACE=<file>` or `INAV_TRACE=udp:<ip:port>`, every INAV task run and the time from taking an IMU packet to the motor command go into AbstractX's CTF timeline ([SPEC-TRACE-08], [SPEC-TRACE-10] there). Without it nothing is recorded. `tools/read_trace.py` prints typical, 99 % and worst times. Lost records are reported.
+* **Verified by**: `spec-change-review`; `test/check_trace.sh`
+* **Implementation Target**: `src/profile.cpp`
+
+### `[SPEC-IR-06]` Marks Are Checked
+* **Requirement**: every `@from` mark names a function that exists at the pin, and each INAV file left out of the build has all its functions marked.
+* **Verified by**: `spec-change-review`; `tools/upstream.py check`
+* **Implementation Target**: `tools/upstream.py`
+
+### `[SPEC-IR-07]` The Gyro Filters Are C++
+* **Requirement**: the filters between the averaged gyro and the control loop run in C++. In INAV's method they compute what INAV's C code computes, bit for bit when both use the same FFT. `INAV_FILTERS=inav` flies INAV's C code; `check` runs both on every sample and fails on any difference.
+* **Verified by**: `spec-change-review`; `unit_tests`, `filters_check`, `filters_check_all`, `replay_flight`
+* **Implementation Target**: `src/gyro_filters.hpp`
+
+### `[SPEC-IR-08]` A C++ Part Is Tested Against the Original C Files
+* **Requirement**: the unit tests (Catch2) compile the original files of INAV and Betaflight at the pin and compare every sample. Functions that INAV's Linux build leaves out are compiled there too. Recorded flights go through the same comparison (`GYRO_RECORD`, `GYRO_RECORDING`).
+* **Requirement**: being the same is not enough. Signals with a known answer show whether the result is right.
+* **Requirement**: a fault found in INAV gets an entry in `docs/INAV_ISSUES.md` and a test that notices when INAV fixes it.
+* **Verified by**: `spec-change-review`; `unit_tests`, `record_flight`, `replay_flight`
+* **Implementation Target**: `test/unit/gyro_filters_test.cpp`
+
+### `[SPEC-IR-09]` Vibration Notches Use Betaflight's Method
+* **Requirement**: three notches per axis follow the vibration, with Betaflight's search, from 50 Hz, Q 2.0. In every test signal the filtered gyro is closer to the true turn than with INAV's notches. `INAV_NOTCH=inav` or `off` chooses otherwise.
+* **Why**: `docs/GYRO_FILTERS.md`. Chosen on made-up signals; to be confirmed with a flight log.
+* **Verified by**: `spec-change-review`; `unit_tests`
+* **Implementation Target**: `src/steady_notch.hpp`
+
+### `[SPEC-IR-10]` The Kalman Gyro Filter Exists in C++ and Stays Off
+* **Requirement**: the C++ version computes what INAV's version for real boards computes, bit for bit. After a value that is not a number, or an exact zero, it starts again from the gyro.
+* **Requirement**: it is off, unlike on INAV's real boards, and has no setting: the test signals show no gain (`docs/GYRO_FILTERS.md`). A flight log can change that.
+* **Verified by**: `spec-change-review`; `unit_tests`
+* **Implementation Target**: `src/gyro_filters.hpp`
+
+## Not implemented yet
+Packets from the E902 over shared memory and motor packets back (stage 2 and 3), the RC and logging links, INAV's adaptive gyro filter (off by default) and the compass calibration check on Linux, settings for the notches (fixed values today), a distance sensor.
