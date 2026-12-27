@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # @verifies [SPEC-IR-12] [SPEC-IR-13] docs/SPECIFICATION.md
-"""ground_link.py <SITL.elf> settings|disconnect|silent_client <tcp base port>
+"""ground_link.py <SITL.elf> settings|disconnect|silent_client|simulator_message <tcp base port>
 What a ground station can do to the flight program: change a setting, vanish, or stop listening."""
 import pathlib, socket, struct, subprocess, sys, tempfile, time
 
@@ -66,6 +66,14 @@ try:
         ok = program.poll() is None
         print(f"{n + 1} broken connections, " + ("still running" if ok else f"the flight program ended with {program.returncode}"))
         ok = ok and len(ask(s, BOXNAMES)) > 10
+    elif test == "simulator_message":                # INAV would restart or take the motors away
+        replies = []
+        for data in (b"\x02\x01", b"\x02\x02"):
+            s.sendall(message(0x201F, data))
+            replies.append(s.recv(4096)[:3])
+        time.sleep(1)
+        ok = replies == [b"$X!"] * 2 and program.poll() is None and len(ask(s, BOXNAMES)) > 10
+        print(f"answers {replies}, " + ("refused" if ok else "OBEYED"))
     else:                                            # a client that asks and never reads
         s.settimeout(0.05)
         end = time.time() + 15

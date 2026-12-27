@@ -56,6 +56,7 @@ void sim_settings_hook(void);                         /* called at the end of ta
 void port_sim_settings(int failsafe_procedure, int failsafe_throttle);
 void port_sim_all_filters(void);
 void port_sim_bad_settings(void);
+bool port_sim_message(int what, const uint8_t *data, int size);
 #ifdef __cplusplus
 }
 #endif

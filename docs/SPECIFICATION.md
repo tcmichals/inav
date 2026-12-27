@@ -64,10 +64,19 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Verified by**: `spec-change-review`; `fly_imu_frozen`, `fly_imu_stuck`, `fly_stall`
 * **Implementation Target**: `src/abx_scheduler.cpp`
 
+### `[SPEC-IR-21]` The Arm Switch Stops the Motors in Flight
+* **Requirement**: switched off in flight, whatever mode INAV is in, all motors get the stop command within 0.4 s and stay off, also at full throttle. INAV itself waits `switch_disarm_delay` (0.25 s) in case the switch only flickered. The stop is sent again with every control step.
+* **Limit**: the setting can be raised to 1 s. The way from the receiver to INAV and from the command to the real motors is not in this test (row M8).
+* **Verified by**: `spec-change-review`; `fly_switched_off`
+* **Implementation Target**: `sim/scenarios.cpp`
+
 ### `[SPEC-IR-12]` The Ground Station Can Not Stop the Flight Program
 * **Requirement**: a ground station that vanishes, or asks and never reads, neither ends nor delays the flight program. An answer that does not fit into the network buffer is lost.
+* **Requirement**: INAV's `MSP_SIMULATOR` message is always refused, on every connection: INAV obeys it armed and in flight, and it stops the motor output or restarts the program. Passthrough of a serial port is refused while armed. INAV itself refuses a restart (`MSP_REBOOT`) while armed.
+* **Why**: found by a second look, 2026-12-27: one message brought the simulated aircraft down.
+* **Limit**: settings, modes and missions can still be changed in flight by anybody who reaches the port. Not looked at message by message.
 * **Open**: INAV's port answers anybody in the network, without a password. It must not be reachable over the aircraft's Wi-Fi before that is decided.
-* **Verified by**: `spec-change-review`; `ground_disconnect`, `ground_silent_client`
+* **Verified by**: `spec-change-review`; `ground_disconnect`, `ground_silent_client`, `ground_simulator_message`, `fly_bad_messages`
 * **Implementation Target**: `src/inav_glue.c`
 
 ### `[SPEC-IR-13]` Settings
@@ -84,9 +93,45 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-15]` Lost Packets Are Counted
 * **Requirement**: an IMU sample that the E902 took and that never reached INAV is counted, from the gap between the time stamps. In a flight without injected faults the count is zero.
 * **Why**: owner, 2026-12-27: no packets lost between E902 and INAV. Until then only repeated packets were noticed.
-* **Limit**: compass, GPS and RC packets are not covered. The count is not visible outside the simulator yet. A sample the E902 itself missed looks the same as one lost on the way.
+* **Limit**: compass, GPS and RC packets are not covered. A sample the E902 itself missed looks the same as one lost on the way.
 * **Verified by**: `spec-change-review`; `fly_imu_dropped`
 * **Implementation Target**: `src/abx_scheduler.cpp`
+
+### `[SPEC-IR-16]` Recording Never Holds Up the Flight Thread
+* **Requirement**: the recording of `INAV_TRACE` is written by a second thread ([SPEC-TRACE-11] in AbstractX). A storage that stops does not delay the flight thread; what does not fit into the ring is lost and counted.
+* **Requirement**: with `INAV_REALTIME`, that thread stays off the flight thread's core.
+* **Limit**: INAV's own blackbox file and its settings file are still written by the flight thread. Stopped with a signal, the program loses the last moments of the recording.
+* **Rule**: the flight thread never calls `fflush(nullptr)`: it waits for every open file, the recording's too.
+* **Verified by**: `spec-change-review`; `storage_stops`, `trace_is_complete`
+* **Implementation Target**: `src/profile.cpp`
+
+### `[SPEC-IR-17]` The Flight Thread's Core, Priority and Memory
+* **Requirement**: `INAV_REALTIME=<core>:<priority>` gives the flight thread that core and real-time priority (`SCHED_FIFO`), and locks the program's memory. If one of the three fails, the program says which and ends.
+* **Requirement**: without it nothing is changed; in the simulator it is ignored.
+* **Why**: owner, 2026-12-27: locked memory like ArduPilot. The program before this one ignored failures.
+* **Limit**: other programs can still use that core; keeping them off is part of the board's set-up. A ground station connection opened later runs on the flight core with normal priority.
+* **Verified by**: `spec-change-review`; `realtime_refused`
+* **Implementation Target**: `src/realtime_setup.cpp`
+
+### `[SPEC-IR-18]` Packet Counters in the Recording and the Stream
+* **Requirement**: the regular status report ([SPEC-TRACE-08] in AbstractX) carries, as driver rows, the packets INAV took (`IMU`, `COMPASS`, `GPS`, `RC`), the motor commands sent (`MOTORS`) and the packets refused as old or unknown (`REFUSED`). `errors` of `IMU` is the number of missing packets ([SPEC-IR-15]).
+* **Requirement**: the numbers are those the flight itself counted. `tools/read_trace.py` prints the last report.
+* **Limit**: `errors` of `COMPASS`, `GPS`, `RC` and `MOTORS` is always 0, because nothing counts their losses yet: 0 there does not mean that none was lost. A program that is stopped from outside loses the counts after its last report, up to a second.
+* **Verified by**: `spec-change-review`; `trace_has_counters`
+* **Implementation Target**: `src/profile.cpp`
+
+### `[SPEC-IR-19]` The First Checkout Steps
+* **Requirement**: `checkout/run_checkout.py` does the start of [SPEC-FLIGHT-25] (`flight` repo) against the simulator on the PC. Five steps decide by themselves: the program has the pinned INAV, the profiler stream is complete, every INAV task that is switched on is called, IMU-to-motor times are recorded, no IMU packet is missing. Each run is saved with date, commit and values.
+* **Requirement**: every result says where it ran. A result from the simulator never counts for the board. What can not be measured is "not possible yet", not passed.
+* **Limit**: no board connection yet. "Called" is not "ran": a task's record is also made when INAV's own check says there is nothing to do. The simulator flies faster than real time, so a busy PC can lose parts of the stream; the step then fails. Loss on a real network is not noticed, because stream packets have no number.
+* **Verified by**: `spec-change-review`; `checkout_steps`, `checkout_plugin`
+* **Implementation Target**: `checkout/checkout_steps.py`, `checkout/checkout_engine.py`, `checkout/checkout_plugin.py`
+
+### `[SPEC-IR-20]` The Script That Names the Problems in a Recording
+* **Requirement**: `tools/find_problems.py` does the script part of [SPEC-FLIGHT-27] (`flight` repo). Its limits stand in one table with where each comes from; those nobody agreed to are marked as proposals. It says what the recording can not show.
+* **Limit**: in a simulated flight, task times and lateness in us are not judged; late steps are found from the IMU packets that waited. Changed bytes inside a record are mostly not noticed: there is no checksum. No recording from the aircraft was read yet.
+* **Verified by**: `spec-change-review`; `problems_are_named`
+* **Implementation Target**: `tools/find_problems.py`
 
 ## Before the first flight: settings the simulator has and the aircraft does not
 The flights pass with the left column. A new aircraft starts with the right one. **Nothing refuses to arm because of it yet.**

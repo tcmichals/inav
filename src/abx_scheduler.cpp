@@ -4,6 +4,7 @@
 // run INAV's own task functions. All of it runs on one thread, so no two INAV functions ever overlap.
 #include "abx_scheduler.hpp"
 #include "profile.hpp"
+#include "realtime_setup.hpp"
 #include "abstractx/deadline.hpp"
 #include "abstractx/host/posix_host.hpp"
 #include <utility>
@@ -169,6 +170,8 @@ void start() {
     profile::started();
     if (ok && sim_enabled()) ok = sim_spawn_scenario();
     if (!ok) { std::fprintf(stderr, "AbstractX: could not start the INAV tasks\n"); std::exit(1); }
+    // Last, so that the other threads keep all cores. Not in the simulator: it never sleeps and would take a core from the PC.
+    if (!sim_enabled()) realtime::start_or_exit();
 }
 }  // namespace
 

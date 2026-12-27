@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @impl [SPEC-IR-05] docs/SPECIFICATION.md
+// @impl [SPEC-IR-05] [SPEC-IR-18] docs/SPECIFICATION.md
 #include "profile.hpp"
+#include "abx_scheduler.hpp"
+#include "realtime_setup.hpp"
 #include "abstractx/hal/platform.hpp"
 #include "inav_port.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <string>
 
 extern "C" int __real_clock_gettime(clockid_t, timespec*);   // the real clock, also in the simulator
@@ -23,6 +26,16 @@ abstractx::events::TimelineEvent g_spans[16384];
 // Room for bursts: AbstractX's default ring holds 128 spans, INAV makes about 20,000 a second.
 void abstractx::hal::platform_event_buffers(EventBuffers& out) noexcept { out = EventBuffers{nullptr, 0, g_spans, 16384}; }
 
+// The packet counters in the regular status report ([SPEC-IR-18]): events = packets taken, errors = packets lost or refused.
+void abstractx::hal::platform_runtime_stats(stats::PlatformStats& out) noexcept {
+    const auto& c = flight::g_count;
+    const uint32_t refused = c.imu_old + c.unknown;
+    const stats::DriverStats all[] = {{"IMU", 1, c.imu, 0, c.imu_missed}, {"COMPASS", 2, c.mag, 0, 0}, {"GPS", 3, c.gps, 0, 0},
+                                      {"RC", 4, c.rc, 0, 0}, {"MOTORS", 5, c.motor_packets, 0, 0}, {"REFUSED", 6, refused, 0, refused}};
+    static_assert(std::size(all) <= stats::kMaxDrivers);
+    for (const auto& d : all) out.drivers[out.n_drivers++] = d;
+}
+
 abstractx::Config profile::config() {
     abstractx::Config c;
     const char* to = std::getenv("INAV_TRACE");
@@ -31,6 +44,8 @@ abstractx::Config profile::config() {
     const bool udp = std::strncmp(to, "udp:", 4) == 0;
     c.trace.sink_type = udp ? abstractx::TraceSinkType::Udp : abstractx::TraceSinkType::File;
     c.trace.sink_target = udp ? to + 4 : to;
+    c.trace.writer_thread = true;                             // [SPEC-IR-16]
+    c.trace.writer_cores = realtime::other_cores();
     return c;
 }
 void profile::started() {
@@ -43,3 +58,4 @@ void profile::started() {
         std::fclose(f);
     }
 }
+bool profile::finish() { return abstractx::trace_finish(2'000); }

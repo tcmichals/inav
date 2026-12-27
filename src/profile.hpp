@@ -10,6 +10,7 @@ inline constexpr uint32_t kTask = 0xA0000000u;           // + INAV task number
 inline constexpr uint32_t kImuToMotor = 0xB0000001u;     // IMU packet taken from the queue to motor command
 abstractx::Config config();                              // for abstractx::init()
 void started();                                          // after abstractx::init()
+bool finish();                                           // before the program ends; false: a part of the recording is lost
 inline bool on() { return abstractx::events::g_events.timeline_on; }
 inline uint64_t now() { return abstractx::stats::now_cycles(); }
 inline void span(uint32_t id, uint64_t start) {

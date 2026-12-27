@@ -29,5 +29,6 @@ if (i := spans.get(IMU_TO_MOTOR)):
     print("IMU to motor, runs per time:", ", ".join(f"{n} us: {sum(n <= x < 2 * n for x in i)}" for n in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096)))
 print(f"spans lost: {dropped}, unreadable packets: {bad}")
 if status:
+    print("packets:", ", ".join(f"{d['name']} {d['events']} (errors {d['errors']})" for d in status["drivers"]))
     print("coroutines:", ", ".join(f"{t['name']} {t['resumes']} runs, {t['run_cycles'] / 1e6:.0f} ms" for t in status["tasks"]))
 sys.exit(0 if spans else 1)

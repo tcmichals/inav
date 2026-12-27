@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @verifies [SPEC-IR-03] [SPEC-IR-11] docs/SPECIFICATION.md
+// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] docs/SPECIFICATION.md
 // Flights with a pass or fail result. INAV_SIM names the scenario. Expected values come from the movement of the aircraft.
+#include "profile.hpp"
 #include "abx_scheduler.hpp"
 #include "world.hpp"
+#include <algorithm>
 #include <cstdio>
 #include "gyro_filters.h"
 #include <cstdlib>
@@ -142,6 +144,28 @@ Task<void> rc_loss_short() {
     check(st().armed && !st().failsafe, "0.3 s without RC: keeps flying, no failsafe", st().failsafe);
     check(g_world.pos.z > 5, "height, m", g_world.pos.z);
 }
+// The pilot's last way out: whatever INAV is doing, the arm switch stops the motors, and they stay off.
+Task<void> switched_off() {
+    for (const int flying : {1000, 1500, 2000}) {        // angle, position hold, return home
+        co_await climb_and_hold(8);
+        mode(flying); co_await wait(0.5);
+        check(st().armed && !g_world.on_ground && g_world.command[0] >= 48, "flying with this mode switch", flying);
+        g_world.rc[4] = 1000;
+        double t = 0;
+        while (t < 2 && (st().armed || g_world.command[0] || g_world.command[1] || g_world.command[2] || g_world.command[3])) { co_await wait(0.01); t += 0.01; }
+        // INAV waits switch_disarm_delay (0.25 s) in case the switch only flickered
+        check(t < 0.4, "switched off in flight: all motors commanded to stop after, s", t);
+        const uint32_t before = flight::g_count.motor_packets;
+        sticks(1500, 1500, 2000, 1500);
+        int highest = 0;
+        for (int i = 0; i < 300; ++i) { co_await wait(0.01); for (const auto m : g_world.command) highest = std::max(highest, int(m)); }
+        check(!st().armed && highest == 0, "throttle full for 3 s: motors stay off, highest command", highest);
+        check(flight::g_count.motor_packets > before, "the stop is sent again and again, times", flight::g_count.motor_packets - before);
+        check(g_world.on_ground, "it fell down", g_world.pos.z);
+        mode(1000); sticks(1500, 1500, 1000, 1500);
+        co_await wait(3);
+    }
+}
 Task<void> imu_loss() {
     co_await climb_and_hold(5);
     g_world.imu_on = false;
@@ -266,13 +290,26 @@ Task<void> bad_packets() {
     check(flight::g_count.unknown == 200, "unknown packets counted and dropped", flight::g_count.unknown);
     check(st().armed && std::fabs(g_world.roll_deg()) < 5 && g_world.pos.z > 3, "still flying level, height m", g_world.pos.z);
 }
+// Messages that INAV itself obeys in flight ([SPEC-IR-12])
+Task<void> bad_messages() {
+    co_await climb_and_hold(8);
+    constexpr int kSimulator = 0x201F, kPassthrough = 245, kStatus = 101;
+    const uint8_t take_over[] = {2, 1}, restart[] = {2, 2}, serial[] = {0xFD, 0};
+    check(port_sim_message(kStatus, serial, 0), "an ordinary question is answered", 1);
+    for (const auto* m : {take_over, restart}) {
+        check(!port_sim_message(kSimulator, m, 2), "simulator message in flight: refused", m[1]);
+        co_await wait(5);
+        check(st().armed && !g_world.on_ground && g_world.pos.z > 5, "still flying 5 s later, height m", g_world.pos.z);
+    }
+    check(!port_sim_message(kPassthrough, serial, 2), "passthrough in flight: refused", 0);
+}
 
 Task<void> main_task() {
     sim_run_packets();
     std::printf("scenario %s\n", g_name.c_str());
     struct Item { const char* name; Task<void> (*fn)(); };
     static const Item items[] = {{"axes", axes}, {"hover", hover}, {"wind", wind}, {"sticks", sticks_test}, {"rth", rth}, {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short},
-                                 {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}};
+                                 {"switched_off", switched_off}, {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}, {"bad_messages", bad_messages}};
     bool found = false;
     for (const auto& i : items) if (g_name == i.name) { found = true; co_await i.fn(); }
     if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
@@ -281,7 +318,8 @@ Task<void> main_task() {
     std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6);
     std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");
     gyro_filters_report();
-    std::fflush(nullptr);                    // also the trace file
+    if (!profile::finish()) std::printf("recording: not all of it could be written\n");
+    std::fflush(stdout);                     // not all files: the writer thread may hold the recording
     std::_Exit(g_failed ? 1 : 0);
 }
 }  // namespace

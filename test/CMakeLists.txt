@@ -4,8 +4,12 @@ add_test(NAME betaflight_unchanged COMMAND ${CMAKE_SOURCE_DIR}/test/check_betafl
 add_test(NAME origins_marked COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/upstream.py check)
 add_test(NAME inav_uses_our_drivers COMMAND ${CMAKE_SOURCE_DIR}/test/check_replacements.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf)
 add_test(NAME trace_is_complete COMMAND ${CMAKE_SOURCE_DIR}/test/check_trace.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${ABSTRACTX_PATH} 20900)
+add_test(NAME trace_has_counters COMMAND python3 ${CMAKE_SOURCE_DIR}/test/trace_has_counters.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${ABSTRACTX_PATH} 20930)
+add_test(NAME storage_stops COMMAND python3 ${CMAKE_SOURCE_DIR}/test/storage_stops.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20910)
+add_test(NAME realtime_refused COMMAND python3 ${CMAKE_SOURCE_DIR}/test/realtime_refused.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20920)
+set_tests_properties(storage_stops realtime_refused PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 4)
 set(port 21000)
-foreach(s axes hover wind sticks rth rc_loss rc_loss_short imu_loss imu_frozen imu_stuck imu_dropped stall bad_values mag_loss gps_loss gps_and_rc_loss no_arm bad_packets)
+foreach(s axes hover wind sticks rth rc_loss rc_loss_short imu_loss imu_frozen imu_stuck imu_dropped stall bad_values mag_loss gps_loss gps_and_rc_loss no_arm bad_packets bad_messages switched_off)
     add_test(NAME fly_${s} COMMAND ${CMAKE_SOURCE_DIR}/test/run_scenario.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${s} ${port})
     set_tests_properties(fly_${s} PROPERTIES TIMEOUT 120)
     math(EXPR port "${port} + 10")
@@ -20,11 +24,19 @@ foreach(v "check INAV_FILTERS=check" "check_all INAV_FILTERS=check;INAV_SIM_ALL_
     math(EXPR port "${port} + 10")
 endforeach()
 # The ground station side, over the real network port and the real clock
-foreach(t settings disconnect silent_client)
+foreach(t settings disconnect silent_client simulator_message)
     add_test(NAME ground_${t} COMMAND python3 ${CMAKE_SOURCE_DIR}/test/ground_link.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${t} ${port})
     set_tests_properties(ground_${t} PROPERTIES TIMEOUT 90)
     math(EXPR port "${port} + 10")
 endforeach()
+# Alone, because a busy PC loses parts of a recording
+add_test(NAME problems_are_named COMMAND python3 ${CMAKE_SOURCE_DIR}/test/find_problems_test.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${ABSTRACTX_PATH} 20940)
+set_tests_properties(problems_are_named PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
+# The first checkout steps, [SPEC-FLIGHT-25] in the flight repo. Alone, because a busy PC loses parts of the stream. The plugin test is
+# skipped where Studio's GUI library is missing.
+add_test(NAME checkout_steps COMMAND python3 ${CMAKE_SOURCE_DIR}/checkout/test_checkout.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf steps 25000 25300)
+add_test(NAME checkout_plugin COMMAND xvfb-run -a python3 ${CMAKE_SOURCE_DIR}/checkout/test_checkout.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf plugin 25100 25310)
+set_tests_properties(checkout_steps checkout_plugin PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 4 ENVIRONMENT "ABSTRACTX_PATH=${ABSTRACTX_PATH}")
 add_subdirectory(unit)
 # Record a flight, then send the recording through INAV's original filters and ours
 add_test(NAME record_flight COMMAND ${CMAKE_SOURCE_DIR}/test/run_scenario.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf sticks ${port})

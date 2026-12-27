@@ -21,6 +21,9 @@
 #include "drivers/compass/compass.h"
 #include "drivers/time.h"
 #include "fc/config.h"
+#include "fc/fc_msp.h"
+#include "msp/msp.h"
+#include "msp/msp_protocol.h"
 #include "fc/fc_core.h"
 #include "fc/rc_controls.h"
 #include "fc/rc_modes.h"
@@ -235,6 +238,31 @@ void port_status(port_status_t *s)
 // @from inav drivers/serial_tcp.c: tcpWritBuf | same [SPEC-IR-12]: INAV's function runs, only the send() inside it never waits
 ssize_t __real_send(int fd, const void *data, size_t size, int flags);
 ssize_t __wrap_send(int fd, const void *data, size_t size, int flags) { return __real_send(fd, data, size, flags | MSG_DONTWAIT | MSG_NOSIGNAL); }
+
+/* INAV obeys two messages that end a flight, without asking whether it is armed: MSP_SIMULATOR takes the motors and sensors away or restarts
+ * the program, passthrough gives the serial port away. The first is never obeyed, the second only while disarmed. */
+// @from inav fc/fc_msp.c: mspFcProcessCommand | different [SPEC-IR-12]: two messages are refused, INAV's function does the rest
+mspResult_e __real_mspFcProcessCommand(mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *after);
+mspResult_e __wrap_mspFcProcessCommand(mspPacket_t *cmd, mspPacket_t *reply, mspPostProcessFnPtr *after)
+{
+    const uint16_t what = (uint16_t)cmd->cmd;
+    if (what == MSP_SIMULATOR || (what == MSP_SET_PASSTHROUGH && ARMING_FLAG(ARMED))) {
+        reply->cmd = cmd->cmd;
+        reply->result = MSP_RESULT_ERROR;
+        return (cmd->flags & MSP_FLAG_DONT_REPLY) ? MSP_RESULT_NO_REPLY : MSP_RESULT_ERROR;
+    }
+    return __real_mspFcProcessCommand(cmd, reply, after);
+}
+/* A message from a ground station, for a test in flight; true: INAV obeyed */
+bool port_sim_message(int what, const uint8_t *data, int size)
+{
+    uint8_t in[16], out[512];
+    memcpy(in, data, size);
+    mspPacket_t cmd = { .buf = { .ptr = in, .end = in + size }, .cmd = what };
+    mspPacket_t reply = { .buf = { .ptr = out, .end = out + sizeof out } };
+    mspPostProcessFnPtr after = NULL;
+    return mspFcProcessCommand(&cmd, &reply, &after) == MSP_RESULT_ACK;
+}
 
 /* ---- simulated clock ---- */
 int __real_clock_gettime(clockid_t id, struct timespec *t);
