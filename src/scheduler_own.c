@@ -13,6 +13,7 @@ uint32_t port_task_period_us(int i) { (void)i; return 1000000; }
 uint64_t port_task_last_run_us(int i) { (void)i; return micros(); }
 uint64_t port_micros(void) { return micros(); }
 uint32_t port_pid_divider(void) { return 1; }
+bool port_looptime_changed(void) { return false; }
 void port_realtime_callbacks(void) {}
 void port_run_task(int i) { (void)i; }
 uint32_t port_tasks_run(void) { return 0; }

@@ -90,7 +90,10 @@ ax::coro::Task<void> imu_task() {
     g_count.imu_state = "on";
     for (;;) {
         const Tlp64 t = co_await g_io.async_await_stream(ax::Channel::Telemetry);
-        if (t.wire.type != ASP_TLP_TYPE_DMA_STREAM) continue;   // not a sample; the task never ends
+        if (t.wire.type != ASP_TLP_TYPE_DMA_STREAM) {             // not a sample, or the wait was refused: the task never ends, and never spins
+            (void)co_await timer.sleep_ms_async(1);
+            continue;
+        }
         send(t);
         ++g_count.imu;
     }
@@ -189,6 +192,6 @@ int main() {
         (void)g_io.poll_completions();
         const uint64_t next = ax::step();
         g_link.service();
-        if (next != ax::kNow && g_results.empty() && !ax::Dispatcher::has_pending_resumes()) ax::hal::platform_idle_wait();
+        if (next != ax::kNow && g_results.empty() && !g_io.has_carry() && !ax::Dispatcher::has_pending_resumes()) ax::hal::platform_idle_wait();
     }
 }

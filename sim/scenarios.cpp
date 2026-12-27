@@ -302,7 +302,7 @@ Task<void> no_arm() {                        // each reason INAV must refuse
 Task<void> bad_packets() {
     co_await climb_and_hold(5);
     for (int i = 0; i < 200; ++i) {
-        pkt::Tlp64 t = pkt::make(static_cast<pkt::Tag>(9 + i % 40));
+        pkt::Tlp64 t = pkt::make(static_cast<pkt::Tag>(10 + i % 40));
         for (auto& b : t.wire.payload) b = 0x7F;
         (void)flight::g_rx.try_push(t);
         co_await wait(0.01);
@@ -442,18 +442,25 @@ Task<void> dead_axis() {
 Task<void> packets_behind() {
     co_await climb_and_hold(5);
     const double h = g_world.pos.z;
-    g_world.packet_behind_imu = true;
-    const auto before = flight::g_count;
-    co_await wait(10);
-    const uint32_t imu = flight::g_count.imu - before.imu, steps = flight::g_count.motor_packets - before.motor_packets;
-    check(flight::g_count.unknown - before.unknown >= imu - 2, "a packet nobody knows behind every IMU sample, 10 s", flight::g_count.unknown - before.unknown);
-    check(steps + 2 >= imu / 2 && steps <= imu / 2 + 2, "still one control step for every two IMU samples", steps);
-    check(st().armed && std::fabs(g_world.pos.z - h) < 1, "holds its height, m", g_world.pos.z);
+    for (const int kind : {1, 2}) {
+        g_world.packet_behind_imu = kind;
+        const auto before = flight::g_count;
+        co_await wait(5);
+        const uint32_t imu = flight::g_count.imu - before.imu, steps = flight::g_count.motor_packets - before.motor_packets;
+        check(flight::g_count.unknown - before.unknown >= imu - 2, kind == 1 ? "a packet with an unknown tag behind every IMU sample, 5 s" : "a packet of another type behind every IMU sample, 5 s", flight::g_count.unknown - before.unknown);
+        check(steps + 2 >= imu / 2 && steps <= imu / 2 + 2, "  still one control step for every two IMU samples", steps);
+        check(st().armed && std::fabs(g_world.pos.z - h) < 1, "  holds its height, m", g_world.pos.z);
+    }
 }
 // The IMU does not sample every 250 us: every filter would sit at another frequency. No arming ([SPEC-IR-11]).
 Task<void> imu_rate() {
-    co_await wait(12);
+    g_world.imu_keep_every = 80;
+    co_await wait(11);
+    std::printf("  50 Hz since the start: %u samples in 11 s\n", flight::g_count.imu);
+    co_await try_arm(15, "  refused to arm");
+    g_world.imu_keep_every = 0;
     g_world.imu_drop_every = 2;
+    co_await wait(1);
     std::printf("  2 kHz: a sample every 500 us\n");
     co_await try_arm(15, "  refused to arm");
     g_world.imu_drop_every = 0;
@@ -463,6 +470,42 @@ Task<void> imu_rate() {
     g_world.imu_clock = 1;
     co_await climb_and_hold(8);
     check(st().armed && (st().arming_flags & (1u << 15)) == 0, "4 kHz again: arms and flies", st().arming_flags);
+}
+// The time rule puts a step off (a packet came late), then the IMU stops. The step that waits must not run on the next packet of another
+// kind ([SPEC-IR-11]). Needs INAV_SIM_TICK_US=50: with 250 no packet can arrive between two samples.
+Task<void> stale_step() {
+    check(std::getenv("INAV_SIM_TICK_US") != nullptr, "this flight needs INAV_SIM_TICK_US=50", 0);
+    co_await climb_and_hold(5);
+    uint32_t m = flight::g_count.motor_packets;
+    for (;;) { co_await wait(0.00005); if (flight::g_count.motor_packets != m) break; }
+    const uint64_t step_at = sim_now_us() / 250 * 250;            // the IMU tick at which a step ran
+    while (sim_now_us() < step_at + 300) co_await wait(0.00005);
+    g_world.imu_delay_us = 200;                                    // the second packet of the next pair arrives 200 us late
+    while (sim_now_us() < step_at + 1050) co_await wait(0.00005); // late step at +700; IMU at +750 and +1000: only 300 us after it
+    g_world.imu_on = g_world.rc_on = g_world.mag_on = g_world.gps_on = g_world.battery_on = false;
+    const uint32_t before = flight::g_count.motor_packets;
+    co_await wait(0.150);
+    check(flight::g_count.motor_packets == before, "no packets for 150 ms: no control step", flight::g_count.motor_packets - before);
+    g_world.rc_on = true;                                          // RC packets only
+    co_await wait(0.025);
+    check(flight::g_count.rc > 0 && flight::g_count.motor_packets == before, "RC packets 150 ms after the last IMU sample: no control step on old data", flight::g_count.motor_packets - before);
+    g_world.imu_on = g_world.mag_on = g_world.gps_on = g_world.battery_on = true;
+    co_await wait(3);
+    check(st().armed && !g_world.on_ground, "IMU back after 175 ms: still flying, height m", g_world.pos.z);
+}
+// A ground station writes another loop time while disarmed. The control steps and filters keep the old one: no arming before a restart.
+Task<void> looptime_changed() {
+    co_await wait(11);
+    constexpr int kSetLoopTime = 74;
+    for (const int us : {0, 250, 4000}) {
+        const uint8_t v[2] = {uint8_t(us), uint8_t(us >> 8)};
+        check(port_sim_message(kSetLoopTime, v, 2), "MSP_SET_LOOP_TIME while disarmed: obeyed, us", us);
+        co_await try_arm(26, "  refused to arm");
+    }
+    const uint8_t v[2] = {uint8_t(500 & 0xFF), uint8_t(500 >> 8)};
+    check(port_sim_message(kSetLoopTime, v, 2), "set back to 500", 500);
+    co_await climb_and_hold(8);
+    check(st().armed, "the value of the start again: arms and flies", st().armed);
 }
 // Linux holds the flight thread longer than the FPGA waits (20 ms): the motors stop in the air and start again.
 Task<void> stall_long() {
@@ -710,13 +753,17 @@ Task<void> fpga_gone() {
     for (const auto& f : faults) {
         co_await climb_and_hold(12);
         std::printf("  %s\n", f.what);
+        const uint32_t told = flight::g_count.held_disarms;
         f.fault(3'000'000); co_await wait(3);
-        check(st().armed && g_world.on_ground, "  fallen, INAV still armed", st().armed);
+        check(!st().armed && flight::g_count.held_disarms == told + 1 && g_world.on_ground, "  fallen; the E902 said that it holds the motors, and INAV disarmed", st().armed);
         int highest = 0;
-        for (int i = 0; i < 1000; ++i) { co_await wait(0.005); for (const auto m : g_world.command) highest = std::max(highest, int(m)); }
-        check(st().armed && highest == 0, "  5 s after it is back: motors never started, highest command", highest);
+        for (int i = 0; i < 400; ++i) { co_await wait(0.005); for (const auto m : g_world.command) highest = std::max(highest, int(m)); }
+        check(highest == 0, "  2 s after it is back, arm switch still on: motors never started, highest command", highest);
+        sim::board::restart_e902(50'000);                           // the hold was in its memory
+        for (int i = 0; i < 600; ++i) { co_await wait(0.005); for (const auto m : g_world.command) highest = std::max(highest, int(m)); }
+        check(!st().armed && highest == 0, "  the E902 starts again (50 ms): motors never started, highest command", highest);
         g_world.rc[4] = 1000; sticks(1600, 1500, 1000, 1500); co_await wait(1);
-        check(!st().armed, "  switched off", st().armed);
+        check(!st().armed, "  arm switch off", st().armed);
         mode(1000); sticks(1500, 1500, 1000, 1500); co_await wait(8);
     }
     co_await climb_and_hold(12);                       // switched off and on again: it flies
@@ -739,7 +786,7 @@ Task<void> main_task() {
     struct Item { const char* name; Task<void> (*fn)(); };
     static const Item items[] = {{"axes", axes}, {"hover", hover}, {"wind", wind}, {"sticks", sticks_test}, {"rth", rth}, {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short},
                                  {"switched_off", switched_off}, {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}, {"bad_messages", bad_messages},
-                                 {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"gps_jump_rth", gps_jump_rth}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"packets_behind", packets_behind}, {"imu_rate", imu_rate}, {"angle_mode", angle_mode},
+                                 {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"gps_jump_rth", gps_jump_rth}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"packets_behind", packets_behind}, {"imu_rate", imu_rate}, {"stale_step", stale_step}, {"looptime_changed", looptime_changed}, {"angle_mode", angle_mode},
                                  {"frame_heavy", other_aircraft}, {"frame_light", other_aircraft}, {"frame_slow_motors", other_aircraft}, {"frame_more_inertia", other_aircraft},
                                  {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"vibration_40", other_aircraft}, {"vibration_60", other_aircraft}, {"gusts", other_aircraft},
                                  {"battery", battery}, {"no_battery", no_battery}, {"calm_landing", calm_landing}, {"battery_comp", battery}, {"rc_repeated", rc_repeated}, {"board_restarts", board_restarts}, {"fpga_gone", fpga_gone}, {"high_landing", high_landing}, {"gps_repeats", gps_repeats}, {"switch_in_failsafe", switch_in_failsafe}, {"no_fix", no_fix}};

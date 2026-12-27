@@ -13,7 +13,7 @@ using abstractx::Tlp64;
 
 inline constexpr uint32_t kDshotEnable = 0x40000204u, kThrottle0 = 0x40000210u, kRcChannel1 = 0x40000304u;   // abstractx-fpga cores/*.json
 inline constexpr uint32_t kMotors = 4, kRcChannels = 6, kAllMotors = 0xFu;
-inline constexpr uint8_t  kTagRc = 6, kTagMotors = 7;                // [SPEC-FLIGHT-17]
+inline constexpr uint8_t  kTagRc = 6, kTagMotors = 7, kTagHeld = 9;  // [SPEC-FLIGHT-17]
 inline constexpr uint8_t  kTagRead = 0xE0;                           // + number of the register; not used by anyone else on this link
 inline constexpr uint32_t kRoundUs = 20'000;                         // one RC packet, and one look at the motor enable register
 inline constexpr uint64_t kQuietUs = 60'000;                         // three rounds without an answer: no command passes until one comes
@@ -59,6 +59,7 @@ public:
         if (started_ && reading_ <= kRcChannels) ++count_.no_answer;
         started_ = true;
         round_at_ = now_us;
+        if (held_) to_linux_(stream(kTagHeld));                      // INAV disarms: the hold must not depend on this program's memory
         rc_good_ = true;
         reading_ = 0;
         read();
@@ -70,6 +71,7 @@ public:
         const uint32_t v = t.payload_word(0);
         const bool answered = (t.wire.flags & 1u) == 0;              // 1: nobody has this address
         answered_us_ = now_us_;                                      // when it came, not when it was asked for
+        answered_ = true;
         if (reading_ == 0) {
             if (answered && (v & kAllMotors) != kAllMotors && send_(Tlp64::make_mem_write(kDshotEnable, kAllMotors, kTagRead))) ++count_.enabled;
         } else {
@@ -78,11 +80,7 @@ public:
         }
         if (++reading_ <= kRcChannels) { read(); return; }
         if (!rc_good_) { ++count_.rc_bad; return; }                  // INAV's own failsafe notices that nothing comes
-        Tlp64 rc{};
-        rc.wire.type = static_cast<uint8_t>(abstractx::TlpType::DmaStream);
-        rc.wire.channel = static_cast<uint8_t>(abstractx::Channel::Telemetry);
-        rc.wire.tag = kTagRc;
-        rc.wire.timestamp_ns = round_at_ * 1000u;
+        Tlp64 rc = stream(kTagRc);
         for (uint32_t i = 0; i < kRcChannels; ++i) {
             rc.wire.payload[2 * i] = static_cast<uint8_t>(rc_[i]);
             rc.wire.payload[2 * i + 1] = static_cast<uint8_t>(rc_[i] >> 8);
@@ -111,11 +109,19 @@ private:
         }
         if ((t.wire.payload[kArmedAt] & 1u) == 0) held_ = false;     // INAV has disarmed. Zeros alone do not say so (feature MOTOR_STOP)
         // Without an answer nobody knows how long the FPGA was gone: nothing runs until one comes, and poll() has judged the gap.
-        if (any != 0 && (held_ || now_us_ - answered_us_ > kQuietUs)) {   // now_us_: the last look, 50 us ago
+        if (any != 0 && (held_ || !answered_ || now_us_ - answered_us_ > kQuietUs)) {   // now_us_: the last look, 50 us ago
             ++count_.held;
             for (uint32_t& t0 : throttle) t0 = 0;
         }
         if (send_(Tlp64::make_mem_write_burst(kThrottle0, throttle, kMotors, kTagRead))) ++count_.passed; else ++count_.no_room;
+    }
+    Tlp64 stream(uint8_t tag) const noexcept {
+        Tlp64 t{};
+        t.wire.type = static_cast<uint8_t>(abstractx::TlpType::DmaStream);
+        t.wire.channel = static_cast<uint8_t>(abstractx::Channel::Telemetry);
+        t.wire.tag = tag;
+        t.wire.timestamp_ns = round_at_ * 1000u;
+        return t;
     }
     void read() noexcept {
         const uint32_t address = reading_ == 0 ? kDshotEnable : kRcChannel1 + 4 * (reading_ - 1);
@@ -129,6 +135,7 @@ private:
     uint32_t reading_{kRcChannels + 1};                              // 0: enable register, 1 to 6: RC channel, then: done
     uint16_t rc_[kRcChannels]{};
     bool started_{false}, rc_good_{false};
+    bool answered_{false};                                           // the FPGA has answered since this program started
     bool held_{false};                                               // motors stay stopped until INAV has sent a stop
 };
 }  // namespace board

@@ -11,17 +11,20 @@ struct Bench {
     static inline Bench* self = nullptr;
     uint64_t now = 1'000'000, off_from = 0, off_to = 0;       // us; no answer and nothing arrives in between, as with the real link
     bool armed = true;
+    bool deaf = false;                                        // the FPGA takes writes and gives no answer
+    int said_held = 0;
     int throttle = 500;
     std::vector<Tlp64> answers;
     uint64_t ran_first = 0, ran_last = 0;                     // a command above 0 arrived at the FPGA, after off_to
     board::MotorRcBridge<bool (*)(const Tlp64&), void (*)(const Tlp64&)> bridge{&to_fpga, &to_linux};
 
     Bench() { self = this; }
-    static void to_linux(const Tlp64&) {}
+    static void to_linux(const Tlp64& t) { if (t.wire.tag == board::kTagHeld) ++self->said_held; }
     static bool to_fpga(const Tlp64& t) {
         Bench& b = *self;
         if (b.now >= b.off_from && b.now < b.off_to) return true;
         if (t.wire.type == static_cast<uint8_t>(abstractx::TlpType::MemRead)) {
+            if (b.deaf) return true;
             Tlp64 c{};
             c.wire.type = static_cast<uint8_t>(abstractx::TlpType::Completion);
             c.wire.tag = t.wire.tag;
@@ -64,7 +67,8 @@ TEST_CASE("the FPGA does not answer for a while: the motors either go on, or sta
             b.gap(ms);
             INFO("ran again " << (b.ran_first ? (b.ran_first - b.off_to) / 1000.0 : -1) << " ms after it was back, until " << (b.ran_last - b.off_to) / 1000.0 << " ms");
             if (b.bridge.holds_motors()) {
-                CHECK(ms >= 180);                             // the last answer came up to 20 ms before the gap
+                CHECK(ms >= 160);                             // seen once per round of 20 ms, counted from the last answer
+                CHECK(b.said_held > 0);                       // INAV is told, and disarms
                 CHECK(b.ran_first == 0);                      // never a short run before the stop
                 CHECK(b.bridge.counters().held > 0);
             } else {
@@ -96,4 +100,15 @@ TEST_CASE("an FPGA that never answers after the E902's start: nothing passes") {
     CHECK(b.bridge.holds_motors());
     b.run(100'000);
     CHECK(b.ran_first == 0);
+}
+TEST_CASE("an FPGA that takes commands and never answers after the E902's start: no command above stop reaches it") {
+    Bench b;
+    b.deaf = true;
+    b.run(300'000);
+    CHECK(b.ran_first == 0);
+    CHECK(b.bridge.holds_motors());
+    CHECK(b.said_held >= 4);                                  // every 20 ms from 200 ms on
+    b.deaf = false;
+    b.run(100'000);
+    CHECK(b.ran_first == 0);                                  // INAV has not disarmed
 }

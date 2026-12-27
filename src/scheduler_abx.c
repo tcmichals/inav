@@ -81,7 +81,9 @@ const char *port_task_name(int i) { return cfTasks[i].taskName; }
 uint32_t port_task_period_us(int i) { return cfTasks[i].desiredPeriod; }
 uint64_t port_task_last_run_us(int i) { return cfTasks[i].lastExecutedAt; }
 uint64_t port_micros(void) { return micros(); }
-uint32_t port_pid_divider(void) { return constrain(getLooptime() / MAX(1U, getGyroLooptime()), 1, 16); }   /* asked once, at the start */
+static uint32_t looptimeAtStart;                     /* asked once, at the start */
+uint32_t port_pid_divider(void) { looptimeAtStart = getLooptime(); return constrain(getLooptime() / MAX(1U, getGyroLooptime()), 1, 16); }
+bool     port_looptime_changed(void) { return looptimeAtStart != 0 && getLooptime() != looptimeAtStart; }
 void     port_realtime_callbacks(void) { taskRunRealtimeCallbacks(micros()); }
 
 void port_run_task(int i)

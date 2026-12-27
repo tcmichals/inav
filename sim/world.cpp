@@ -36,6 +36,8 @@ void turn(std::array<double, 9>& R, Vec w, double dt) {
     R = o;
 }
 int16_t s16(double v) { return static_cast<int16_t>(std::lround(std::clamp(v, -32767.0, 32767.0))); }
+pkt::Tlp64 g_late{};
+uint64_t g_late_at = 0;
 void send(pkt::Tlp64 t) {
     if (g_world.alter) g_world.alter(t);
     if (!board::on()) (void)flight::g_rx.try_push(t);
@@ -100,6 +102,7 @@ void World::step(double dt, uint64_t now_us) {
 }
 
 void World::send_due_packets(uint64_t now) {
+    if (g_late_at != 0 && now >= g_late_at) { g_late_at = 0; send(g_late); }
     if (imu_on && now % kImuUs == 0) {
         const Vec f = to_body(R, {accel.x, accel.y, accel.z + kG});
         pkt::Tlp64 t = pkt::make(pkt::kImu);
@@ -114,8 +117,15 @@ void World::send_due_packets(uint64_t now) {
         if (imu_repeat && imu_sequence > 1) { t = last_imu; }                                    // the link hands over the same packet again
         if (imu_stuck) std::memcpy(t.wire.payload, last_imu.wire.payload, sizeof t.wire.payload);  // new packets, but the chip's values stand still
         last_imu = t;
-        if (imu_drop_every && imu_sequence % imu_drop_every == 0) ++imu_dropped; else send(t);
-        if (packet_behind_imu) send(pkt::make(static_cast<pkt::Tag>(9)));
+        if (imu_drop_every && imu_sequence % imu_drop_every == 0) ++imu_dropped;
+        else if (imu_keep_every && imu_sequence % imu_keep_every != 0) {}
+        else if (imu_delay_us != 0) { g_late = t; g_late_at = now + imu_delay_us; imu_delay_us = 0; }
+        else send(t);
+        if (packet_behind_imu) {
+            pkt::Tlp64 b = pkt::make(static_cast<pkt::Tag>(10));
+            if (packet_behind_imu == 2) b.wire.type = static_cast<uint8_t>(abstractx::TlpType::Completion);
+            send(b);
+        }
     }
     if (mag_on && now % kMagUs == 0) {      // field points north (turned east by the declination) and down
         const Vec b = to_body(R, {std::cos(kDip) * std::cos(kDeclination), -std::cos(kDip) * std::sin(kDeclination), -std::sin(kDip)});
@@ -159,7 +169,8 @@ void World::send_due_packets(uint64_t now) {
 
 // ---- the simulated clock: time moves only when INAV or AbstractX waits ----
 namespace {
-constexpr uint64_t kStepUs = 250;
+// 250 us is the IMU's period; a flight that needs packets between two samples asks for less
+const uint64_t kStepUs = std::getenv("INAV_SIM_TICK_US") ? std::strtoull(std::getenv("INAV_SIM_TICK_US"), nullptr, 10) : 250;
 std::atomic<uint64_t> g_now{1'000'000};
 bool g_running = false;                       // packets flow once the tasks run
 const bool g_on = std::getenv("INAV_SIM") != nullptr;

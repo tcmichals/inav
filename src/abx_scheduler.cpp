@@ -20,6 +20,7 @@ using abstractx::coro::Task;
 bool sim_spawn_scenario();
 namespace {
 constexpr uint32_t kImuLostUs = 200'000;
+constexpr uint32_t kFreshUs = 1'000;     // a control step runs on an IMU sample taken at most this long ago ([SPEC-IR-11])
 uint64_t g_last_imu_us = 0;
 uint64_t g_sample_ns = 0;    // the E902's time stamp of the newest IMU sample
 uint32_t g_imu_since_pid = 0;
@@ -83,21 +84,30 @@ class MissedImuData {
 public:
     uint32_t operator()(uint64_t stamp_ns) {
         const uint64_t before = std::exchange(last_ns_, stamp_ns);
-        if (before == 0 || stamp_ns <= before) return 0;           // the first one, or the E902 restarted and its clock too
+        if (before == 0 || stamp_ns <= before) {                   // the first one, or the E902 restarted and its clock too
+            gaps_ = right_ = 0;
+            window_from_ns_ = stamp_ns;
+            return 0;
+        }
         const uint64_t gap = stamp_ns - before;
         ++gaps_;
         if (gap * 5 >= pkt::kImuPeriodNs * 4 && gap * 5 <= pkt::kImuPeriodNs * 6) ++right_;
-        if (gaps_ == kWindow) { wrong_rate_ = right_ * 2 < kWindow; gaps_ = right_ = 0; }
+        if (gaps_ == kWindow || stamp_ns - window_from_ns_ >= kWindowNs) {   // by time too: a slow chip never fills it
+            wrong_rate_ = right_ * 2 < kWindow;
+            gaps_ = right_ = 0;
+            window_from_ns_ = stamp_ns;
+        }
         const uint64_t samples = (gap + pkt::kImuPeriodNs / 2) / pkt::kImuPeriodNs;   // one short gap does not change the measure
         return samples == 0 ? 0 : static_cast<uint32_t>(samples - 1);
     }
-    // The chip does not sample every 250 us: every filter would be at another frequency ([SPEC-IR-11])
+    // The chip does not sample every 250 us: every filter would be at another frequency ([SPEC-IR-11]). Wrong until shown right.
     bool wrong_rate() const { return wrong_rate_; }
 private:
     static constexpr uint32_t kWindow = 1000;
-    uint64_t last_ns_ = 0;
+    static constexpr uint64_t kWindowNs = 500'000'000;
+    uint64_t last_ns_ = 0, window_from_ns_ = 0;
     uint32_t gaps_ = 0, right_ = 0;
-    bool wrong_rate_ = false;
+    bool wrong_rate_ = true;
 };
 MissedImuData missed;
 
@@ -119,69 +129,80 @@ void control_step_if_due() {
     if (g_taken_in_a_row != 0 && g_taken_in_a_row <= flight::kRxDepth) return;   // a backlog: first all of it
     const int pid = port_task_index(PORT_TASK_PID);
     if (port_micros() - port_task_last_run_us(pid) < port_task_period_us(pid) * 3 / 4) return;
+    if (port_micros() - g_last_imu_us > kFreshUs) return;           // it waited, and the IMU stopped meanwhile: not on old data
     g_imu_since_pid = 0;
     run(PORT_TASK_PID);
     port_realtime_callbacks();
 }
 
+// One packet from the E902: a sensor's values, RC, or its word that it holds the motors.
+void take(const pkt::Tlp64& t) {
+    const uint8_t* p = t.wire.payload;
+    if (t.wire.type != static_cast<uint8_t>(abstractx::TlpType::DmaStream)) { ++flight::g_count.unknown; return; }
+    switch (t.wire.tag) {
+    case pkt::kImu: {
+        const int16_t acc[3] = {pkt::be16(p + 2), pkt::be16(p + 4), pkt::be16(p + 6)};
+        const int16_t gyro[3] = {pkt::be16(p + 8), pkt::be16(p + 10), pkt::be16(p + 12)};
+        if (!is_new(t)) { ++flight::g_count.imu_old; break; }
+        disarm_if_imu_was_lost();
+        flight::g_count.imu_missed += missed(t.wire.timestamp_ns);
+        g_sample_ns = t.wire.timestamp_ns;
+        g_imu_taken = profile::on() ? profile::now() : 0;
+        port_imu(gyro, acc);
+        port_imu_faulty(dead_axis(p + 2), missed.wrong_rate());
+        g_last_imu_us = port_micros();
+        ++flight::g_count.imu;
+        run(PORT_TASK_GYRO);                                   // always gyro first, then control
+        ++g_imu_since_pid;
+        break;
+    }
+    case pkt::kMag: {
+        const int16_t f[3] = {pkt::be16(p), pkt::be16(p + 2), pkt::be16(p + 4)};
+        port_mag(f);
+        ++flight::g_count.mag;
+        run(PORT_TASK_COMPASS);
+        break;
+    }
+    case pkt::kGps: {
+        if (!pkt::gps_layout_ok(t)) { ++flight::g_count.unknown; break; }   // an E902 program of another version
+        port_gps_t g = pkt::parse_gps(t);
+        port_status_t s;
+        port_status(&s);
+        const bool old = s.armed && gps_check.stands_still(g, port_micros());   // on the ground a receiver may hold its position
+        if (!old) gps_check(g, port_micros(), s.armed);
+        flight::g_count.gps_false = gps_check.jumps + gps_check.false_speeds + gps_check.repeated;
+        if (old) break;                                        // INAV notices that the GPS is gone
+        port_gps(&g);
+        ++flight::g_count.gps;
+        run(PORT_TASK_GPS);
+        break;
+    }
+    case pkt::kRc: {
+        uint16_t us[pkt::kRcChannels];
+        std::memcpy(us, p, sizeof us);
+        port_rc(us, pkt::kRcChannels);
+        ++flight::g_count.rc;
+        run(PORT_TASK_RX);
+        break;
+    }
+    case pkt::kHeld: {                                             // the FPGA was silent for 0.2 s: its motors are off, and the E902 keeps them off
+        port_status_t st;
+        port_status(&st);
+        if (st.armed) { ++flight::g_count.held_disarms; port_disarm_no_imu(); }
+        break;
+    }
+    case pkt::kBattery:                                        // INAV's battery task reads it when it runs
+        ++(port_battery(pkt::get<uint16_t>(t, 0), pkt::get<uint16_t>(t, 2)) ? flight::g_count.battery : flight::g_count.battery_bad);
+        break;
+    default: ++flight::g_count.unknown;                        // never read as another sensor
+    }
+}
+
 // Sensor and RC packets, in the order they arrive.
 Task<void> packets() {
     for (;;) {
-        const pkt::Tlp64 t = co_await flight::g_rx.pop();
-        const uint8_t* p = t.wire.payload;
-        if (t.wire.type != static_cast<uint8_t>(abstractx::TlpType::DmaStream)) { ++flight::g_count.unknown; continue; }
-        switch (t.wire.tag) {
-        case pkt::kImu: {
-            const int16_t acc[3] = {pkt::be16(p + 2), pkt::be16(p + 4), pkt::be16(p + 6)};
-            const int16_t gyro[3] = {pkt::be16(p + 8), pkt::be16(p + 10), pkt::be16(p + 12)};
-            if (!is_new(t)) { ++flight::g_count.imu_old; break; }
-            disarm_if_imu_was_lost();
-            flight::g_count.imu_missed += missed(t.wire.timestamp_ns);
-            g_sample_ns = t.wire.timestamp_ns;
-            g_imu_taken = profile::on() ? profile::now() : 0;
-            port_imu(gyro, acc);
-            port_imu_faulty(dead_axis(p + 2), missed.wrong_rate());
-            g_last_imu_us = port_micros();
-            ++flight::g_count.imu;
-            run(PORT_TASK_GYRO);                                   // always gyro first, then control
-            ++g_imu_since_pid;
-            break;
-        }
-        case pkt::kMag: {
-            const int16_t f[3] = {pkt::be16(p), pkt::be16(p + 2), pkt::be16(p + 4)};
-            port_mag(f);
-            ++flight::g_count.mag;
-            run(PORT_TASK_COMPASS);
-            break;
-        }
-        case pkt::kGps: {
-            if (!pkt::gps_layout_ok(t)) { ++flight::g_count.unknown; break; }   // an E902 program of another version
-            port_gps_t g = pkt::parse_gps(t);
-            port_status_t s;
-            port_status(&s);
-            const bool old = s.armed && gps_check.stands_still(g, port_micros());   // on the ground a receiver may hold its position
-            if (!old) gps_check(g, port_micros(), s.armed);
-            flight::g_count.gps_false = gps_check.jumps + gps_check.false_speeds + gps_check.repeated;
-            if (old) break;                                        // INAV notices that the GPS is gone
-            port_gps(&g);
-            ++flight::g_count.gps;
-            run(PORT_TASK_GPS);
-            break;
-        }
-        case pkt::kRc: {
-            uint16_t us[pkt::kRcChannels];
-            std::memcpy(us, p, sizeof us);
-            port_rc(us, pkt::kRcChannels);
-            ++flight::g_count.rc;
-            run(PORT_TASK_RX);
-            break;
-        }
-        case pkt::kBattery:                                        // INAV's battery task reads it when it runs
-            ++(port_battery(pkt::get<uint16_t>(t, 0), pkt::get<uint16_t>(t, 2)) ? flight::g_count.battery : flight::g_count.battery_bad);
-            break;
-        default: ++flight::g_count.unknown;                        // never read as another sensor
-        }
-        control_step_if_due();                                     // after every packet: one behind an IMU packet must not postpone it
+        take(co_await flight::g_rx.pop());
+        control_step_if_due();                                     // after every packet, whatever it was: one behind an IMU packet must not postpone it
     }
 }
 

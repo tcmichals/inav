@@ -22,14 +22,14 @@ From INAV to the ESCs, and from the receiver to INAV: who does what, every way i
 | No IMU data | INAV makes no command, FPGA | 20 ms | the same |
 | INAV sees that it has landed, or its failsafe ends | INAV sends 0 | at once | arm again |
 | E902 stops or starts again | FPGA | 20 ms | gone for less than 0.2 s: by itself, 190 ms cost 2.5 m of height. Longer: INAV has disarmed, **it falls** |
-| Cable between E902 and FPGA off, or any one wire of it | FPGA | 20 ms | gone for less than 0.2 s: by itself. Longer: **only after INAV has disarmed**, the E902 sends stop until then |
+| Cable between E902 and FPGA off, or any one wire of it | FPGA | 20 ms | gone for less than 0.16 s: by itself. Longer (0.16 to 0.2 s, depending on the moment): the E902 sends stop and tells INAV, **INAV disarms**. The pilot arms again |
 | FPGA starts again | its outputs are off after a start | at once | the same; the E902 looks every 20 ms and switches the outputs on |
 | INAV sends a value of 1 to 47 or above 2047 | the E902 refuses the whole packet; FPGA if no good one follows | 20 ms | with the next good command |
 | The command's IMU sample is older than 10 ms | the same | 20 ms | the same |
 | Cable from FPGA to ESC broken | the ESC itself. **Not known: to be measured (M3)** | | |
 
 After 0.2 s nothing starts by itself, whichever part was gone: the aircraft may lie on the ground by then. INAV does not notice that the FPGA is gone;
-the E902 does ([SPEC-IR-34]). How long the real E902 needs to start is not measured; if it is more than 0.2 s, an E902 that restarts in flight is a crash.
+the E902 does, holds the motors and tells INAV, which disarms ([SPEC-IR-34]). So the hold does not depend on the E902's memory: an E902 that starts again meets a disarmed INAV, and passes nothing before the FPGA has answered. How long the real E902 needs to start is not measured; if it is more than 0.2 s, an E902 that restarts in flight is a crash.
 
 A motor can start again in the air by itself after a gap of less than 0.2 s. That is wanted: the simulated aircraft lost less than 1 m of height after 50 ms. The simulated motors start at once; whether a real ESC does is not known (M5).
 

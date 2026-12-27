@@ -73,3 +73,14 @@
 * **process-gap**: ten functions for the simulated flights were in the aircraft's program, although [SPEC-IR-14] said the simulator is not. `aircraft_program` looked for the simulator's names only; it looks for `port_sim_` now, and they are in `sim/test_hooks.c`.
 * **Measured**: the E902's program is 122,359 of 131,072 bytes (before 125,257) with these fixes: a 2 KB default buffer of AbstractX that the E902 never used, and a 64-bit division.
 * **Open**: nothing ran on the board. `ABSTRACTX_IO_PENDING_TAGS` 32 to 8 (3 KB) and a smaller coroutine pool wait for a measurement there. An exit from a signal sends no stop packet.
+
+## 2026-12-27: A fourth look at the fixes of the same day
+* **product-bug** (ours, in the fix): the hold of the motors lived in the E902's memory. FPGA off for 3 s, aircraft on the ground with INAV armed, E902 restarted in 50 ms: motors at 2047. Our test restarted either the FPGA or the E902, never one after the other. The E902 now tells INAV that it holds, and INAV disarms [SPEC-IR-34]; `board_fpga_gone` restarts the E902 afterwards.
+* **product-bug** (ours, in the fix): a packet that is no stream packet left the loop with `continue`, past the new question for a control step: 16 % of the steps. The test had only a packet with an unknown tag. One function takes the packet, the question follows every one [SPEC-IR-11].
+* **product-bug** (ours, in the fix): a step that the time rule had put off ran on the next packet of any kind, also 150 ms after the last IMU sample. The simulator moves in steps of 250 us, so no flight could put a step off; `INAV_SIM_TICK_US` makes them finer, `fly_stale_step` uses 50.
+* **product-bug** (ours, in the fix): the IMU rate counted as right until 1,000 gaps said otherwise: an IMU at 50 Hz was armed after 600 samples. Wrong until shown right now, and a window ends after 0.5 s.
+* **product-bug** (INAV, and our fix was half): `looptime` written while disarmed is read live by INAV's D-term. No arming until it is the value of the start again.
+* **product-bug** (ours): after its start the E902 passed commands for 60 ms without any answer of the FPGA.
+* **Measured**: FPGA silence is noticed after 0.16 to 0.2 s, depending on when in the round of 20 ms it begins. Written into [SPEC-IR-34] instead of "0.2 s".
+* **process-gap**: every finding of this look was in a path our own tests of the fix did not take. The reviewer's flights are in the suite now. The failures were shown by the reviewer on cab7a94; the old code was not built again here.
+* **Open**: nothing ran on a board. No flight tests "no step sooner than three quarters of the period" at the normal tick.

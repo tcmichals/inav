@@ -30,7 +30,9 @@ struct World {
     uint16_t imu_sequence = 0;
     pkt::Tlp64 last_imu{};
     bool imu_on = true, mag_on = true, gps_on = true, rc_on = true, battery_on = true;
-    bool packet_behind_imu = false;           // fault of the E902: a packet nobody knows after every IMU sample
+    int packet_behind_imu = 0;                // fault of the E902, after every IMU sample: 1 a packet with a tag nobody knows, 2 one of another type
+    uint32_t imu_keep_every = 0;              // fault: a chip at a lower rate; 80 is 50 Hz
+    uint32_t imu_delay_us = 0;                // the next IMU packet arrives this much later; its time stamp stays
     double imu_clock = 1;                     // fault: the chip samples at another rate; 0.5 looks like 8 kHz
     std::array<uint16_t, 6> rc{1500, 1500, 1000, 1500, 1000, 1000};   // A E T R arm mode
     // battery: 4 cells, 5 Ah, 20 mOhm

@@ -55,7 +55,7 @@ struct E902 {
         d::store(g_window.magic, abstractx::shm::Window::kMagic);
     }
 };
-static_assert(pkt::kMotorsArmedAt == ::board::kArmedAt && pkt::kMotors == ::board::kTagMotors && pkt::kRc == ::board::kTagRc, "INAV and the E902 mean the same packet");
+static_assert(pkt::kMotorsArmedAt == ::board::kArmedAt && pkt::kMotors == ::board::kTagMotors && pkt::kRc == ::board::kTagRc && pkt::kHeld == ::board::kTagHeld, "INAV and the E902 mean the same packet");
 std::optional<E902> g_e902;
 uint64_t g_e902_off_until = 0;
 uint32_t g_enabled = 0, g_old = 0, g_worst = 0;
@@ -74,7 +74,7 @@ void turn(uint64_t now) {
         const uint64_t own_us = now - g_e902->start_us;
         for (int i = 0; i < g_answers; ++i) { const Tlp64 t = g_answer[i]; b.from_fpga(t); }   // an answer may ask for the next one
         g_answers = 0;
-        b.from_linux([](Tlp64& t) { return g_e902->in.get(t); }, own_us * 1000);
+        b.from_linux([](Tlp64& t) { return g_e902->in.get(t) || (g_e902->in.rejoin(), false); }, own_us * 1000);   // as hal::FlightShm::receive()
         b.poll(own_us);
         for (int i = 0; i < g_answers; ++i) { const Tlp64 t = g_answer[i]; b.from_fpga(t); }
         g_answers = 0;

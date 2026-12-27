@@ -186,11 +186,12 @@ float __wrap_calculateThrottleCompensationFactor(void)
 void port_rc(const uint16_t *us, int count) { rxSimSetChannelValue((uint16_t *)us, count); }
 
 /* INAV's default failsafe_throttle, 1000, stops the motors in the air when RC and height are lost. INAV arms with it; this program does not.
+ * Nor with a looptime written since the start: the steps and filters run with the old one, INAV's D-term would take the new one ([SPEC-IR-11]).
  * Shown like INAV's other wrong settings, and taken back only if we said it and INAV has no wrong setting of its own. */
 static void refuseDeadlyFailsafe(void)
 {
     static bool refused;
-    const bool deadly = currentBatteryProfile->failsafe_throttle <= getThrottleIdleValue();
+    const bool deadly = currentBatteryProfile->failsafe_throttle <= getThrottleIdleValue() || port_looptime_changed();
     if (deadly && !ARMING_FLAG(ARMED)) ENABLE_ARMING_FLAG(ARMING_DISABLED_INVALID_SETTING);
     else if (refused && !deadly && settingsValidate(NULL)) DISABLE_ARMING_FLAG(ARMING_DISABLED_INVALID_SETTING);
     refused = deadly;
