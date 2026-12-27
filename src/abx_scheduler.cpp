@@ -44,7 +44,7 @@ public:
     bool operator()(const pkt::Tlp64& t) {
         const bool numbered = t.wire.sequence != 0 || t.wire.timestamp_ns != 0;
         const bool again = seen_ && numbered && t.wire.sequence == last_.wire.sequence && t.wire.timestamp_ns == last_.wire.timestamp_ns;
-        const bool equal = seen_ && std::memcmp(t.wire.payload + 2, last_.wire.payload + 2, 12) == 0;
+        const bool equal = seen_ && std::memcmp(t.wire.payload + pkt::kImuAccAt, last_.wire.payload + pkt::kImuAccAt, 12) == 0;
         equal_ = equal ? equal_ + 1 : 0;
         last_ = t;
         seen_ = true;
@@ -141,15 +141,16 @@ void take(const pkt::Tlp64& t) {
     if (t.wire.type != static_cast<uint8_t>(abstractx::TlpType::DmaStream)) { ++flight::g_count.unknown; return; }
     switch (t.wire.tag) {
     case pkt::kImu: {
-        const int16_t acc[3] = {pkt::be16(p + 2), pkt::be16(p + 4), pkt::be16(p + 6)};
-        const int16_t gyro[3] = {pkt::be16(p + 8), pkt::be16(p + 10), pkt::be16(p + 12)};
+        const uint8_t *a = p + pkt::kImuAccAt, *w = p + pkt::kImuGyroAt;
+        const int16_t acc[3] = {pkt::be16(a), pkt::be16(a + 2), pkt::be16(a + 4)};
+        const int16_t gyro[3] = {pkt::be16(w), pkt::be16(w + 2), pkt::be16(w + 4)};
         if (!is_new(t)) { ++flight::g_count.imu_old; break; }
         disarm_if_imu_was_lost();
         flight::g_count.imu_missed += missed(t.wire.timestamp_ns);
         g_sample_ns = t.wire.timestamp_ns;
         g_imu_taken = profile::on() ? profile::now() : 0;
         port_imu(gyro, acc);
-        port_imu_faulty(dead_axis(p + 2), missed.wrong_rate());
+        port_imu_faulty(dead_axis(p + pkt::kImuAccAt), missed.wrong_rate());
         g_last_imu_us = port_micros();
         ++flight::g_count.imu;
         run(PORT_TASK_GYRO);                                   // always gyro first, then control
@@ -179,7 +180,7 @@ void take(const pkt::Tlp64& t) {
     }
     case pkt::kRc: {
         uint16_t us[pkt::kRcChannels];
-        std::memcpy(us, p, sizeof us);
+        for (uint32_t i = 0; i < pkt::kRcChannels; ++i) us[i] = pkt::u16(t, i);
         port_rc(us, pkt::kRcChannels);
         ++flight::g_count.rc;
         run(PORT_TASK_RX);
@@ -279,21 +280,17 @@ extern "C" void abx_run_once(void) {
 // On the flight thread only: the link has one writer.
 extern "C" void abx_stop_motors(void) {
     if (!flight::g_motor_sink || !pthread_equal(pthread_self(), g_flight_thread)) return;
-    pkt::Tlp64 t = pkt::make(pkt::kMotors);                        // all throttles 0, not armed
-    t.wire.timestamp_ns = g_sample_ns;
-    flight::g_motor_sink(t);
+    const uint16_t stop[pkt::kMotorCount]{};
+    flight::g_motor_sink(pkt::make_motors(stop, false, g_sample_ns));
 }
 
-extern "C" void abx_motors(const uint16_t* dshot, int count, bool armed) {
-    pkt::Tlp64 t = pkt::make(pkt::kMotors);
-    t.wire.payload[pkt::kMotorsArmedAt] = armed;                   // the E902 lets held motors go only when INAV is disarmed ([SPEC-IR-34])
-    t.wire.timestamp_ns = g_sample_ns;                             // the E902 refuses a command from an old sample ([SPEC-IR-34])
-    for (int i = 0; i < count; ++i) {
-        pkt::put<uint16_t>(t, static_cast<size_t>(2 * i), dshot[i]);
+extern "C" void abx_motors(const uint16_t* dshot, bool armed) {
+    // The E902 refuses a command from an old sample, and lets held motors go only when INAV is disarmed ([SPEC-IR-34])
+    for (uint32_t i = 0; i < pkt::kMotorCount; ++i) {
         flight::g_command_low = std::min<int>(flight::g_command_low, dshot[i]);
         flight::g_command_high = std::max<int>(flight::g_command_high, dshot[i]);
     }
     ++flight::g_count.motor_packets;
-    if (flight::g_motor_sink) flight::g_motor_sink(t);
+    if (flight::g_motor_sink) flight::g_motor_sink(pkt::make_motors(dshot, armed, g_sample_ns));
     if (g_imu_taken != 0) { profile::span(profile::kImuToMotor, g_imu_taken); g_imu_taken = 0; }
 }

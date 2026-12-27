@@ -61,7 +61,7 @@ def functions(text):
 
 
 def tags():
-    for d in [ROOT / "src", *map(pathlib.Path.resolve, a.also)]:
+    for d in [ROOT / "src", ROOT / "board", *map(pathlib.Path.resolve, a.also)]:
         for f in sorted(d.rglob("*")):
             if f.suffix not in (".c", ".h", ".cpp", ".hpp"): continue
             for n, line in enumerate(f.read_text().splitlines(), 1):

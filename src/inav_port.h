@@ -54,7 +54,7 @@ uint64_t port_micros(void);
 void abx_run_once(void);                              /* takes the place of INAV's scheduler() */
 bool port_looptime_changed(void);                   /* since the start: the control loop and its filters still run with the old one */
 void abx_stop_motors(void);                         /* before the program ends: stop, and disarmed */
-void abx_motors(const uint16_t *dshot, int count, bool armed);    /* 0 = stop, 48..2047 = running */
+void abx_motors(const uint16_t *dshot, bool armed);    /* four values: 0 = stop, 48..2047 = running */
 
 /* ---- INAV's blackbox bytes into the recording ---- */
 enum { ABX_BLACKBOX_PART = 900 };                     /* fits into one packet of the recording */

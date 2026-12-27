@@ -84,3 +84,9 @@
 * **Measured**: FPGA silence is noticed after 0.16 to 0.2 s, depending on when in the round of 20 ms it begins. Written into [SPEC-IR-34] instead of "0.2 s".
 * **process-gap**: every finding of this look was in a path our own tests of the fix did not take. The reviewer's flights are in the suite now. The failures were shown by the reviewer on cab7a94; the old code was not built again here.
 * **Open**: nothing ran on a board. No flight tests "no step sooner than three quarters of the period" at the normal tick.
+
+## 2026-12-27: Simplified, with the same behaviour
+* **Decision** (owner): do the simplifications of the review.
+* **Done**: one header for the packets' layouts (`board/packet_layout.hpp`); they were written in six places. The three chip drivers of the E902's program moved here from the stopped rewrite, with its test of the u-blox driver against a model of the receiver; the program builds from this repository and AbstractX alone. `sim/scenarios.cpp` (880 lines) is five files. The tests' `check` and `crc8` are in `test/helpers.py`. `UbxParser::make_cfg_prt` had no caller.
+* **Measured**: the u-blox set-up as a list of steps sends the same bytes as before to a u-blox 6, 8 and 10 (sums in `ublox_gps`), and the E902's program is 121,529 bytes, 714 less.
+* **Not done**: fewer pending tags and a smaller coroutine pool on the E902 need the high-water marks from the board. u-blox 6 and 7 stay until the owner decides. The ICM-42688-P's own test stayed in the old repository: it needs that repository's model of the chip.

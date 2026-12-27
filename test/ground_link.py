@@ -3,6 +3,7 @@
 """ground_link.py <SITL.elf> settings|disconnect|silent_client|simulator_message|flood|endings|twice <tcp base port>
 What a ground station can do to the flight program: change a setting, vanish, or stop listening."""
 import pathlib, socket, struct, subprocess, sys, tempfile, threading, time
+from helpers import crc8
 
 elf, test, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
 folder = tempfile.TemporaryDirectory()
@@ -18,12 +19,6 @@ def connect(number=0):
         except OSError: time.sleep(0.1)
     sys.exit("no connection: " + pathlib.Path(folder.name + "/log").read_text()[-300:])
 
-def crc8(data):
-    c = 0
-    for b in data:
-        c ^= b
-        for _ in range(8): c = (c << 1 ^ 0xD5 if c & 0x80 else c << 1) & 0xFF
-    return c
 
 def message(command, data=b""):                      # MSP version 2
     body = struct.pack("<BHH", 0, command, len(data)) + data

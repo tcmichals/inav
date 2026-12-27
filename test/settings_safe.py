@@ -3,23 +3,14 @@
 """settings_safe.py <SITL.elf> <tcp base port>
 The settings file while the storage is slow, fails, or the program is killed; and a damaged file at the start. Needs strace."""
 import os, pathlib, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+from helpers import check, failed, crc8
 
 elf, port = sys.argv[1], int(sys.argv[2])
 if not shutil.which("strace"): print("no strace"); sys.exit(4)
 SETTING, SET_SETTING, SAVE, REBOOT = 0x1003, 0x1004, 250, 68
-NAME, bad = b"mc_p_pitch\0", 0
+NAME = b"mc_p_pitch\0"
 
-def check(ok, what, value=""):
-    global bad
-    bad += not ok
-    print(f"  {'ok  ' if ok else 'FAIL'} {what} {value}", flush=True)
 
-def crc8(data):
-    c = 0
-    for b in data:
-        c ^= b
-        for _ in range(8): c = (c << 1 ^ 0xD5 if c & 0x80 else c << 1) & 0xFF
-    return c
 
 class Program:
     def __init__(self, folder, *strace):
@@ -131,4 +122,4 @@ flight("a good file", keep)
 g = good["file"]
 for name, content in {"cut off": g[:300], "empty": b"", "one bit wrong": g[:200] + bytes([g[200] ^ 1]) + g[201:], "too long": g + b"x"}.items():
     flight("damaged file: " + name, damaged(content), prepare=lambda d: (d / "eeprom.bin").write_bytes(content))
-sys.exit(bad != 0)
+sys.exit(failed())

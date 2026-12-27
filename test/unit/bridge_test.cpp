@@ -19,7 +19,7 @@ struct Bench {
     board::MotorRcBridge<bool (*)(const Tlp64&), void (*)(const Tlp64&)> bridge{&to_fpga, &to_linux};
 
     Bench() { self = this; }
-    static void to_linux(const Tlp64& t) { if (t.wire.tag == board::kTagHeld) ++self->said_held; }
+    static void to_linux(const Tlp64& t) { if (pkt::is(t, pkt::kHeld)) ++self->said_held; }
     static bool to_fpga(const Tlp64& t) {
         Bench& b = *self;
         if (b.now >= b.off_from && b.now < b.off_to) return true;
@@ -45,12 +45,8 @@ struct Bench {
             bridge.from_linux([&](Tlp64& t) {
                 if (!one) return false;
                 one = false;
-                t = Tlp64{};
-                t.wire.type = static_cast<uint8_t>(abstractx::TlpType::DmaStream);
-                t.wire.tag = board::kTagMotors;
-                t.wire.timestamp_ns = (now - 300) * 1000;
-                for (int i = 0; i < 4; ++i) { t.wire.payload[2 * i] = static_cast<uint8_t>(throttle); t.wire.payload[2 * i + 1] = static_cast<uint8_t>(throttle >> 8); }
-                t.wire.payload[board::kArmedAt] = armed;
+                const uint16_t all[pkt::kMotorCount] = {uint16_t(throttle), uint16_t(throttle), uint16_t(throttle), uint16_t(throttle)};
+                t = pkt::make_motors(all, armed, (now - 300) * 1000);
                 return true;
             }, now * 1000);
             bridge.poll(now);

@@ -59,14 +59,10 @@ abstractx::shm::Writer<32> g_inav{g_window.to_remote};
 abstractx::shm::Reader<32> g_from_inav{g_window.to_remote};
 uint64_t now_us() { return g_ps / 1'000'000; }
 void inav_sends(std::initializer_list<int> motors, uint64_t sample_us) {
-    Tlp64 t{};
-    t.wire.type = 0x10;
-    t.wire.tag = board::kTagMotors;
-    t.wire.timestamp_ns = sample_us * 1000;
+    uint16_t dshot[pkt::kMotorCount]{};
     size_t i = 0;
-    for (const int m : motors) { t.wire.payload[i++] = static_cast<uint8_t>(m); t.wire.payload[i++] = static_cast<uint8_t>(m >> 8); }
-    t.wire.payload[board::kArmedAt] = *motors.begin() != 0;        // armed while it sends a throttle
-    g_inav.put(t);
+    for (const int m : motors) dshot[i++] = static_cast<uint16_t>(m);
+    g_inav.put(pkt::make_motors(dshot, dshot[0] != 0, sample_us * 1000));   // armed while it sends a throttle
 }
 // The E902 for some time: it looks every 50 us for motor packets. INAV sends every 500 us, 100 us after the sample.
 struct Motors { int m[4]; };

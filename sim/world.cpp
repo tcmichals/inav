@@ -109,8 +109,8 @@ void World::send_due_packets(uint64_t now) {
         const double shake = on_ground ? 0 : std::sin(2 * M_PI * shake_hz * static_cast<double>(now) * 1e-6), sg = shake * shake_gyro * M_PI / 180;
         const double acc[3] = {f.x / kG + shake * shake_acc, f.y / kG + shake * shake_acc, f.z / kG + shake * shake_acc}, gyro[3] = {omega.x + sg, omega.y + sg, omega.z + sg}, bias[3] = {0.4, -0.3, 0.2};
         for (int i = 0; i < 3; ++i) {
-            pkt::put_be16(t.wire.payload + 2 + 2 * i, s16((acc[i] + noise(0.01)) * 2048 + (i == 0 ? 1 : 0)));
-            pkt::put_be16(t.wire.payload + 8 + 2 * i, s16((gyro[i] * 180 / M_PI + bias[i] + noise(0.1)) * 16.4));
+            pkt::put_be16(t.wire.payload + pkt::kImuAccAt + 2 * i, s16((acc[i] + noise(0.01)) * 2048 + (i == 0 ? 1 : 0)));
+            pkt::put_be16(t.wire.payload + pkt::kImuGyroAt + 2 * i, s16((gyro[i] * 180 / M_PI + bias[i] + noise(0.1)) * 16.4));
         }
         ++imu_sequence;
         t.wire.timestamp_ns = static_cast<uint64_t>(static_cast<double>(now) * 1000 * imu_clock);   // like the E902: a time stamp, no number
@@ -137,18 +137,10 @@ void World::send_due_packets(uint64_t now) {
     if (gps_on && now % kGpsUs == 0) {
         pkt::Tlp64 t = pkt::make(pkt::kGps);
         const double n = vel.x + noise(0.05), e = -vel.y + noise(0.05);
-        pkt::put<uint32_t>(t, 0, pkt::kGpsLayout);
-        pkt::put<int32_t>(t, 4, int32_t(std::lround((kLat + pos.x / kEarthRadius * 180 / M_PI) * 1e7)));
-        pkt::put<int32_t>(t, 8, int32_t(std::lround((kLon - pos.y / (kEarthRadius * std::cos(kLat * M_PI / 180)) * 180 / M_PI) * 1e7)));
-        pkt::put<int32_t>(t, 12, int32_t(std::lround((kAlt + pos.z + noise(0.15)) * 1000)));
-        pkt::put<int32_t>(t, 16, int32_t(std::lround(n * 1000)));
-        pkt::put<int32_t>(t, 20, int32_t(std::lround(e * 1000)));
-        t.wire.payload[24] = 14;
-        t.wire.payload[25] = static_cast<uint8_t>(gps_fix);
-        pkt::put<uint16_t>(t, 26, 80);
-        pkt::put<int32_t>(t, 28, int32_t(std::lround((-vel.z + noise(0.05)) * 1000)));
-        pkt::put<uint16_t>(t, 32, 90);
-        pkt::put<uint16_t>(t, 34, 140);
+        const auto whole = [](double v) { return int32_t(std::lround(v)); };
+        pkt::put_gps(t, {whole((kLat + pos.x / kEarthRadius * 180 / M_PI) * 1e7), whole((kLon - pos.y / (kEarthRadius * std::cos(kLat * M_PI / 180)) * 180 / M_PI) * 1e7),
+                         whole((kAlt + pos.z + noise(0.15)) * 1000), whole(n * 1000), whole(e * 1000), whole((-vel.z + noise(0.05)) * 1000),
+                         80, 90, 140, 14, static_cast<uint8_t>(gps_fix)});
         if (gps_repeat) t = last_gps;
         last_gps = t;
         send(t);
@@ -161,7 +153,7 @@ void World::send_due_packets(uint64_t now) {
     }
     if (rc_on && now % kRcUs == 0) {
         pkt::Tlp64 t = pkt::make(pkt::kRc);
-        for (size_t i = 0; i < rc.size(); ++i) pkt::put<uint16_t>(t, 2 * i, rc[i]);
+        for (size_t i = 0; i < rc.size(); ++i) pkt::put_u16(t, i, rc[i]);
         send(t);
     }
 }

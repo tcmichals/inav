@@ -55,7 +55,6 @@ struct E902 {
         d::store(g_window.magic, abstractx::shm::Window::kMagic);
     }
 };
-static_assert(pkt::kMotorsArmedAt == ::board::kArmedAt && pkt::kMotors == ::board::kTagMotors && pkt::kRc == ::board::kTagRc && pkt::kHeld == ::board::kTagHeld, "INAV and the E902 mean the same packet");
 std::optional<E902> g_e902;
 uint64_t g_e902_off_until = 0;
 uint32_t g_enabled = 0, g_old = 0, g_worst = 0;

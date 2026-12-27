@@ -14,7 +14,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 
 ### `[SPEC-IR-03]` AbstractX Runs INAV's Tasks
 * **Requirement**: an IMU packet runs the gyro task, then on every second packet the control task (exceptions: [SPEC-IR-11]). Other packets run their own task. All remaining INAV tasks run at INAV's periods. Everything runs on one thread. 200 ms without an IMU packet disarms.
-* **Verified by**: `spec-change-review`; the flights in `sim/scenarios.cpp`
+* **Verified by**: `spec-change-review`; the flights in `sim/flights*.cpp`
 * **Implementation Target**: `src/abx_scheduler.cpp`
 
 ### `[SPEC-IR-04]` Same Flying as INAV's Own Scheduler
@@ -78,7 +78,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **In a failsafe it does not** (owner, 2026-12-27: INAV's behaviour stays): INAV does not trust a receiver that was just lost, and ignores the switch until RC is back **and** roll, pitch or yaw is moved by 50 us; the throttle does not count. **The pilot moves a stick, then switches off.** This also holds after a landing by failsafe that INAV did not notice: in the simulator the motors were still on 31 s later.
 * **Limit**: the setting can be raised to 1 s. The way from the receiver to INAV and from the command to the real motors is not in this test (row M8).
 * **Verified by**: `spec-change-review`; `fly_switched_off`, `fly_switch_in_failsafe`
-* **Implementation Target**: `sim/scenarios.cpp`
+* **Implementation Target**: `sim/flights_rc.cpp`
 
 ### `[SPEC-IR-12]` The Ground Station Can Not Stop the Flight Program
 * **Requirement**: a ground station that vanishes, or asks and never reads, neither ends nor delays the flight program. An answer that does not fit into the network buffer is lost.
@@ -128,7 +128,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **GPS jumps**: see [SPEC-IR-29].
 * **Limit**: the vibration reaches the sensor only as one sine; the airframe stays symmetrical. Real data can differ.
 * **Verified by**: `spec-change-review`; `fly_damaged_packets`, `fly_gps_jump`, `fly_stall_long`, `fly_angle_mode`, `fly_vibration`, `fly_gusts`
-* **Implementation Target**: `sim/scenarios.cpp`, `sim/world.cpp`
+* **Implementation Target**: `sim/flights_sensors.cpp`, `sim/flights_link.cpp`, `sim/flights_normal.cpp`, `sim/world.cpp`
 
 ### `[SPEC-IR-26]` The Settings File Is Always Whole
 * **Requirement**: the flight thread hands over a copy of the settings and never waits for the storage. A second thread writes them to `<file>.new`, waits until the storage has it (`fsync`), gives it the real name, and waits again. So after a power cut the file holds either the old or the new settings.
@@ -182,13 +182,13 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Why**: a receiver that repeats the last stick positions looks like a pilot who holds still. In the simulator the aircraft flew 54 m in 20 s with INAV noticing nothing. When the packets stop, it returns home.
 * **Requirement**: the receiver is set to send nothing, or its failsafe flag, when the transmitter is lost. Checked on the bench by switching the transmitter off, before the first flight.
 * **Verified by**: `spec-change-review`; `fly_rc_repeated`
-* **Implementation Target**: `sim/scenarios.cpp`
+* **Implementation Target**: `sim/flights_rc.cpp`
 
 ### `[SPEC-IR-33]` After a Calm Flight the Pilot Switches the Motors Off
 * **Why**: INAV disarms after a landing only if it noticed the flight before: throttle above hover and a turn rate above 7 deg/s. In the simulator a calm hover never reached that; the aircraft landed and the motors stayed on; 20 s later the highest command was 1299 of 2047, more than in the hover. After one turn with the yaw stick it disarmed.
 * **Requirement**: INAV's behaviour stays. After each landing the pilot uses the arm switch and does not wait for INAV; after a failsafe a stick is moved first ([SPEC-IR-21]); nobody goes near before the motors stand still.
 * **Verified by**: `spec-change-review`; `fly_calm_landing`
-* **Implementation Target**: `sim/scenarios.cpp`
+* **Implementation Target**: `sim/flights_normal.cpp`
 
 ### `[SPEC-IR-34]` The E902's Program: Sensors, Motors, Receiver
 * **Requirement**: one program on the E902 does the I/O: IMU, compass and GPS to INAV, INAV's motor packets to the FPGA, the FPGA's stick readings to INAV. It makes no flight decision.
@@ -205,8 +205,16 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: six channels every 20 ms. If the FPGA marks one as bad, no RC packet is sent, so that INAV's failsafe acts.
 * **Requirement**: the E902 has no floating point unit. The GPS packet carries speed north and east in whole numbers and starts with a mark; a packet without the mark is refused and counted.
 * **Limit**: Linux can not wake the E902; it looks every 50 us. The program was never run on a board.
-* **Verified by**: `spec-change-review`; `bridge_motors`, `bridge_rc`, `bridge_faults`, `board_restarts`, `board_fpga_gone`
+* **Requirement**: every packet's layout is written once, in `board/packet_layout.hpp`, for INAV's side, the E902, the simulator and the tests.
+* **Verified by**: `spec-change-review`; `bridge_motors`, `bridge_rc`, `bridge_faults`, `board_restarts`, `board_fpga_gone`, `unit_tests`
 * **Implementation Target**: `board/cubie_e902/`
+
+### `[SPEC-IR-37]` The Chip Drivers of the E902's Program
+* **Requirement**: the E902 reads the ICM-42688-P at 4 kHz (same registers, order and values as INAV's driver), the HMC5883L compass at 10 Hz and a u-blox receiver. The drivers are in `board/cubie_e902/drivers`; they came from the stopped C++ rewrite on 2026-12-27, so that the program builds from this repository and AbstractX alone.
+* **Requirement**: the u-blox driver finds the receiver at any baud rate up to 230400, sets it up as INAV does (airborne 2 g, NMEA off, NAV-PVT, or the four older messages on u-blox 6 and 7), and sets it up again after 1 s of silence. Its set-up is a list of steps; it sends the same bytes in the same order as the code before (sums recorded in the test for u-blox 6, 8 and 10).
+* **Limit**: on the board these drivers ran in the E902 program before this one (rows B1 to B3 of the flight repository). The IMU and compass drivers have no test here: the IMU's test needs the old repository's model of the chip.
+* **Verified by**: `spec-change-review`; `ublox_gps`
+* **Implementation Target**: `board/cubie_e902/drivers/`
 
 ### `[SPEC-IR-35]` The Link to the E902
 * **Requirement**: `INAV_LINK=shm` connects INAV to the shared memory with the E902. If the device is missing or another program has it, the program says so and ends. Without `INAV_LINK` it runs without sensors, receiver and motors, and says so.

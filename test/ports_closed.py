@@ -2,12 +2,8 @@
 # @verifies [SPEC-IR-28] docs/SPECIFICATION.md
 """ports_closed.py <SITL.elf> <tcp base port>: which addresses the flight program listens on. The kernel's own list is read (/proc/net/tcp*)."""
 import os, socket, subprocess, sys, tempfile, time
+from helpers import check, failed
 elf, base = sys.argv[1], int(sys.argv[2])
-bad = 0
-def check(ok, what, value=""):
-    global bad
-    bad += not ok
-    print(f"  {'ok  ' if ok else 'FAIL'} {what} {value}")
 def listening(ports):
     found = set()
     for name in ("tcp", "tcp6"):
@@ -42,4 +38,4 @@ check(found and {a for a, _ in found} == {"127.0.0.2"} and reached == {"127.0.0.
 for text in ("everyone", ""):
     found, ended, reached, out = run(base + 20, text)
     check(ended == 1 and not found and "INAV_LISTEN must be" in out, f"INAV_LISTEN={text!r}: refused, the program ends", ended)
-sys.exit(bad != 0)
+sys.exit(failed())

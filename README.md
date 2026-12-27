@@ -16,7 +16,7 @@ INAV 9.1.1's own code flies; AbstractX runs it and brings the sensor packets. IN
 
 What is proven and what is missing before a flight: `docs/FLIGHT_READY.md` in the `flight` repository. How we got here: `docs/LESSONS.md` there.
 
-This is the `main` branch of the `inav` repository since 2026-12-27; the checkout is called `inav-real`. The stopped C++ rewrite, with the E902 program and the chip drivers still in use, is on branch `flight-abstractx-path` and checked out as `inav`.
+This is the `main` branch of the `inav` repository since 2026-12-27; the checkout is called `inav-real`. The stopped C++ rewrite is on branch `flight-abstractx-path` and checked out as `inav`; nothing of it is needed to build this program any more (the three chip drivers it lent are in `board/cubie_e902/drivers` since 2026-12-27).
 
 ## Start here
 1. `docs/ARCHITECTURE.md`: the idea, and which processor does what. `docs/MOTOR_AND_RC_PATH.md`: every way the motors stop.

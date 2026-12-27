@@ -204,12 +204,12 @@ void __wrap_writeMotors(void)
     __real_writeMotors();
     refuseDeadlyFailsafe();                              /* every control step, also while disarmed */
     uint16_t out[4] = { 0 };
-    if (feature(FEATURE_REVERSIBLE_MOTORS)) { abx_motors(out, 4, ARMING_FLAG(ARMED)); return; }   /* its idle value would spin them; see validateAndFixTargetConfig() */
+    if (feature(FEATURE_REVERSIBLE_MOTORS)) { abx_motors(out, ARMING_FLAG(ARMED)); return; }   /* its idle value would spin them; see validateAndFixTargetConfig() */
     const int idle = getThrottleIdleValue(), low = motorConfig()->mincommand, high = getMaxThrottle();
     for (int i = 0; i < 4 && i < getMotorCount(); i++) {
         if (motor[i] >= idle) out[i] = constrain((int)scaleRangef(motor[i], low, high, DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE), DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE);
     }
-    abx_motors(out, 4, ARMING_FLAG(ARMED));
+    abx_motors(out, ARMING_FLAG(ARMED));
 }
 /* INAV's Linux build lets a desktop simulator hold this lock; nobody holds it here. */
 bool __wrap_lockMainPID(void) { return true; }

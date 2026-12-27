@@ -146,7 +146,7 @@ def flights(d):
 
     f, t = fly(d, "stall", int(port) + 2)
     stalls = []
-    for ms in (2, 5, 10, 15):                                   # as in sim/scenarios.cpp: wait 2 s and 0.1 s, stall, wait 0.02 s
+    for ms in (2, 5, 10, 15):                                   # as in sim/flights_link.cpp: wait 2 s and 0.1 s, stall, wait 0.02 s
         t += 2.1 + ms / 1000
         stalls.append((t, 0.05, "control step late, packets had to wait", 4 * ms, 4 * ms + 2))     # 4 IMU packets each ms
         t += 0.02

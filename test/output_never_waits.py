@@ -2,14 +2,11 @@
 # @verifies [SPEC-IR-30] docs/SPECIFICATION.md
 """output_never_waits.py <SITL.elf> <tcp base port>: the terminal stops reading, goes away, or the program restarts; it still answers"""
 import os, pathlib, signal, socket, subprocess, sys, tempfile, time
+from helpers import check, failed
 
-elf, port, bad = sys.argv[1], int(sys.argv[2]), 0
+elf, port = sys.argv[1], int(sys.argv[2])
 REBOOT = 68
 
-def check(ok, what, value=""):
-    global bad
-    bad += not ok
-    print(f"  {'ok  ' if ok else 'FAIL'} {what} {value}", flush=True)
 
 def answers(seconds=15):
     end = time.time() + seconds
@@ -67,4 +64,4 @@ with tempfile.TemporaryDirectory() as d:
         e = subprocess.run([elf, f"--path={d}/eeprom.bin", f"--tcpbaseport={port}"], stdout=open(log, "w"), stderr=subprocess.STDOUT, env={**os.environ, "INAV_LISTEN": "nonsense"})
         if e.returncode == 0 or "INAV_LISTEN must be" not in log.read_text(): check(False, "the reason for ending is in the log"); break
     else: check(True, "20 refused starts: each time the reason is in the log")
-sys.exit(bad != 0)
+sys.exit(failed())
