@@ -6,6 +6,7 @@
 #include "profile.hpp"
 #include "abstractx/deadline.hpp"
 #include "abstractx/host/posix_host.hpp"
+#include <utility>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -47,6 +48,21 @@ private:
 };
 NewImuData is_new;
 
+// IMU samples that never arrived, from the gaps between their time stamps: the E902 stamps its packets but does not number them ([SPEC-IR-15]).
+class MissedImuData {
+public:
+    uint32_t operator()(uint64_t stamp_ns) {
+        const uint64_t before = std::exchange(last_ns_, stamp_ns);
+        if (before == 0 || stamp_ns <= before) return 0;           // the first one, or the E902 restarted and its clock too
+        const uint64_t gap = stamp_ns - before;
+        period_ns_ = period_ns_ == 0 ? gap : std::min(period_ns_, gap);
+        return static_cast<uint32_t>((gap + period_ns_ / 2) / period_ns_ - 1);
+    }
+private:
+    uint64_t last_ns_ = 0, period_ns_ = 0;                         // period: the shortest gap seen
+};
+MissedImuData missed;
+
 // Sensor and RC packets, in the order they arrive.
 Task<void> packets() {
     for (;;) {
@@ -58,6 +74,7 @@ Task<void> packets() {
             const int16_t acc[3] = {pkt::be16(p + 2), pkt::be16(p + 4), pkt::be16(p + 6)};
             const int16_t gyro[3] = {pkt::be16(p + 8), pkt::be16(p + 10), pkt::be16(p + 12)};
             if (!is_new(t)) { ++flight::g_count.imu_old; break; }
+            flight::g_count.imu_missed += missed(t.wire.timestamp_ns);
             g_imu_taken = profile::on() ? profile::now() : 0;
             port_imu(gyro, acc);
             g_last_imu_us = port_micros();

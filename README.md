@@ -7,7 +7,7 @@ INAV 9.1.1's own code flies; AbstractX runs it and brings the sensor packets. IN
 | Part | Code | Checked by |
 | :--- | :--- | :--- |
 | Scheduler | C++, AbstractX | same flights with INAV's own scheduler |
-| Sensor and motor connection | C and C++ | 17 flights, among them lost RC, GPS, compass and IMU, a frozen IMU and a held-up Linux |
+| Sensor and motor connection | C and C++ | 18 flights, among them lost RC, GPS, compass and IMU, a frozen IMU and a held-up Linux |
 | Ground station | INAV's C | settings kept, a vanishing and a silent client (Python over the network) |
 | Gyro filters | C++, INAV's method and Betaflight's | bit for bit against both originals, given their FFT and sine; ours are more exact (`docs/GYRO_FILTERS.md`) |
 | Rate control, mixer, attitude, position, navigation, failsafe | INAV's C, unmodified | flights |

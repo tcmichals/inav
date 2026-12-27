@@ -19,6 +19,7 @@ struct World {
     bool held = false;                        // on a stand: turns with held_rate, does not move
     Vec held_rate;
     Vec wind;                                 // world, m/s
+    int imu_drop_every = 0; uint32_t imu_dropped = 0;   // fault: every n-th IMU packet is lost on the way
     bool imu_repeat = false, imu_stuck = false;   // faults: the same packet again; new packets with old values
     uint16_t imu_sequence = 0;
     pkt::Tlp64 last_imu{};

@@ -33,3 +33,7 @@
 ## 2026-12-27: `main` of the `inav` repository
 * **Decision** (owner): this program is `main` of the public `inav` repository. The old `main` is joined in as a second parent with none of its files, so its history stays and nothing was forced. The old code goes on in `flight-abstractx-path`.
 * Checked before publishing: no passwords, keys, home paths or outside addresses in any commit of this program.
+
+## 2026-12-27: Missing packets were not counted
+* **product-bug** (ours): repeated IMU packets were noticed, missing ones not. Found by the owner's question whether packets get lost.
+* **process-gap**: our simulator numbered its packets; the E902 never does. The simulator now sends what the E902 sends: a time stamp only. Missing samples are counted from it, as the old program did on the A7Z.

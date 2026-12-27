@@ -5,7 +5,7 @@ add_test(NAME origins_marked COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/upstream.
 add_test(NAME inav_uses_our_drivers COMMAND ${CMAKE_SOURCE_DIR}/test/check_replacements.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf)
 add_test(NAME trace_is_complete COMMAND ${CMAKE_SOURCE_DIR}/test/check_trace.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${ABSTRACTX_PATH} 20900)
 set(port 21000)
-foreach(s axes hover wind sticks rth rc_loss rc_loss_short imu_loss imu_frozen imu_stuck stall bad_values mag_loss gps_loss gps_and_rc_loss no_arm bad_packets)
+foreach(s axes hover wind sticks rth rc_loss rc_loss_short imu_loss imu_frozen imu_stuck imu_dropped stall bad_values mag_loss gps_loss gps_and_rc_loss no_arm bad_packets)
     add_test(NAME fly_${s} COMMAND ${CMAKE_SOURCE_DIR}/test/run_scenario.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${s} ${port})
     set_tests_properties(fly_${s} PROPERTIES TIMEOUT 120)
     math(EXPR port "${port} + 10")

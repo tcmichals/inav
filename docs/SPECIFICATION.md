@@ -81,6 +81,13 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Verified by**: `spec-change-review`
 * **Implementation Target**: `src/no_simulator.cpp`
 
+### `[SPEC-IR-15]` Lost Packets Are Counted
+* **Requirement**: an IMU sample that the E902 took and that never reached INAV is counted, from the gap between the time stamps. In a flight without injected faults the count is zero.
+* **Why**: owner, 2026-12-27: no packets lost between E902 and INAV. Until then only repeated packets were noticed.
+* **Limit**: compass, GPS and RC packets are not covered. The count is not visible outside the simulator yet. A sample the E902 itself missed looks the same as one lost on the way.
+* **Verified by**: `spec-change-review`; `fly_imu_dropped`
+* **Implementation Target**: `src/abx_scheduler.cpp`
+
 ## Before the first flight: settings the simulator has and the aircraft does not
 The flights pass with the left column. A new aircraft starts with the right one. **Nothing refuses to arm because of it yet.**
 

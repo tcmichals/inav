@@ -166,6 +166,16 @@ Task<void> imu_stuck() {
     check(!st().armed, "IMU values stand still for 0.3 s: disarmed", st().armed);
     g_world.imu_stuck = false;
 }
+// Every 50th IMU packet gets lost between E902 and INAV: counted exactly, and the aircraft holds its place.
+Task<void> imu_dropped() {
+    co_await climb_and_hold(8);
+    check(flight::g_count.imu_missed == 0, "nothing lost before: missing packets", flight::g_count.imu_missed);
+    const double height = g_world.pos.z;
+    g_world.imu_drop_every = 50; co_await wait(5); g_world.imu_drop_every = 0; co_await wait(0.1);
+    check(g_world.imu_dropped > 300, "IMU packets thrown away", g_world.imu_dropped);
+    check(flight::g_count.imu_missed == g_world.imu_dropped, "INAV's side counts the same", flight::g_count.imu_missed);
+    check(st().armed && std::fabs(g_world.roll_deg()) < 5 && std::fabs(g_world.pos.z - height) < 1, "still holding, height m", g_world.pos.z);
+}
 // Linux holds the flight thread. Afterwards the packets that waited must not make the control loop jump.
 Task<void> stall() {
     co_await climb_and_hold(8);
@@ -262,13 +272,13 @@ Task<void> main_task() {
     std::printf("scenario %s\n", g_name.c_str());
     struct Item { const char* name; Task<void> (*fn)(); };
     static const Item items[] = {{"axes", axes}, {"hover", hover}, {"wind", wind}, {"sticks", sticks_test}, {"rth", rth}, {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short},
-                                 {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}};
+                                 {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}};
     bool found = false;
     for (const auto& i : items) if (g_name == i.name) { found = true; co_await i.fn(); }
     if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
     if (flight::g_rx.rejected() != 0) check(false, "packets lost in the queue", flight::g_rx.rejected());
     const auto& c = flight::g_count;
-    std::printf("  packets: imu %u compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s\n", c.imu, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6);
+    std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6);
     std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");
     gyro_filters_report();
     std::fflush(nullptr);                    // also the trace file
