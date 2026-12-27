@@ -27,8 +27,12 @@ struct World {
     double mass_factor = 1, inertia_factor = 1, lag_factor = 1, thrust_factor = 1;   // another airframe than the one INAV is set for
     uint16_t imu_sequence = 0;
     pkt::Tlp64 last_imu{};
-    bool imu_on = true, mag_on = true, gps_on = true, rc_on = true;
+    bool imu_on = true, mag_on = true, gps_on = true, rc_on = true, battery_on = true;
     std::array<uint16_t, 6> rc{1500, 1500, 1000, 1500, 1000, 1000};   // A E T R arm mode
+    // battery: 4 cells, 5 Ah, 20 mOhm
+    double charge = 1;                        // 1 full, 0 empty
+    bool weaker = false;                      // the motors give less thrust as the voltage falls
+    double ampere = 0, volt = 16.8, used_mah = 0;
     // results
     double max_height = 0, impact_speed = 0;
     bool on_ground = true;

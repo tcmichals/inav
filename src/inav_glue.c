@@ -20,6 +20,7 @@
 #include "common/maths.h"
 #include "config/feature.h"
 #include "drivers/accgyro/accgyro.h"
+#include "drivers/adc.h"
 #include "drivers/compass/compass.h"
 #include "drivers/time.h"
 #include "fc/config.h"
@@ -157,6 +158,30 @@ void __wrap_gpsFakeHandle(void)
     gpsProcessNewSolutionData(false);
 }
 
+/* ---- battery: the power board's two analog signals, through a converter ([SPEC-IR-31]). INAV's own scales and filters do the rest. ---- */
+// @from inav drivers/adc.c: adcGetChannel | different [SPEC-IR-31]: values come from battery packets, 0 when they stop
+// @from inav sensors/battery.c: calculateThrottleCompensationFactor | different [SPEC-IR-31]: 1 without a battery reading; INAV divides by the voltage
+static uint16_t batteryMv[2];
+static timeUs_t batteryAt;
+bool port_battery(uint16_t voltage_mv, uint16_t current_mv)
+{
+    if (voltage_mv > 3300 || current_mv > 3300) return false;   /* more than the power board can give */
+    batteryMv[0] = voltage_mv;
+    batteryMv[1] = current_mv;
+    batteryAt = micros();
+    return true;
+}
+uint16_t __wrap_adcGetChannel(uint8_t function)
+{
+    if ((function != ADC_BATTERY && function != ADC_CURRENT) || batteryAt == 0 || micros() - batteryAt > 500000) return 0;
+    return batteryMv[function == ADC_CURRENT] * 0xFFF / 3300;    /* as INAV's 12-bit converter counts */
+}
+float __real_calculateThrottleCompensationFactor(void);
+float __wrap_calculateThrottleCompensationFactor(void)
+{
+    return getBatteryState() == BATTERY_NOT_PRESENT || getBatterySagCompensatedVoltage() == 0 ? 1.0f : __real_calculateThrottleCompensationFactor();
+}
+
 /* ---- RC ---- */
 void port_rc(const uint16_t *us, int count) { rxSimSetChannelValue((uint16_t *)us, count); }
 
@@ -203,7 +228,10 @@ void targetConfiguration(void)
 {
     serialConfigMutable()->portConfigs[1].functionMask = FUNCTION_MSP;
     serialConfigMutable()->portConfigs[1].msp_baudrateIndex = BAUD_57600;
-    featureClear(FEATURE_VBAT | FEATURE_CURRENT_METER | FEATURE_OSD);
+    featureClear(FEATURE_OSD);
+    featureSet(FEATURE_VBAT | FEATURE_CURRENT_METER);
+    batteryMetersConfigMutable()->voltage.scale = 2100;  /* Matek FCHUB-12S V2: divider 1:21, 7.5 mV per ampere (its manual) */
+    batteryMetersConfigMutable()->current.scale = 75;
     featureSet(FEATURE_GPS);
     featureSet(FEATURE_BLACKBOX);                        /* into the recording, when there is one ([SPEC-IR-23]) */
     blackboxConfigMutable()->device = BLACKBOX_DEVICE_FILE;
@@ -258,6 +286,10 @@ void port_sim_all_filters(void)
     gyroConfigMutable()->gyroFilterMode = GYRO_FILTER_MODE_DYNAMIC;
 }
 
+/* The throttle rises as the voltage falls: one of INAV's options, for a test */
+void port_sim_throttle_compensation(void) { featureSet(FEATURE_THR_VBAT_COMP); }
+bool port_sim_throttle_compensated(void) { return feature(FEATURE_THR_VBAT_COMP); }
+
 void port_status(port_status_t *s)
 {
     memset(s, 0, sizeof *s);
@@ -276,6 +308,11 @@ void port_status(port_status_t *s)
     s->pitch_deg = attitude.values.pitch / 10.0f;
     s->heading_deg = attitude.values.yaw / 10.0f;
     for (int i = 0; i < 3; i++) s->pos_neu_cm[i] = getEstimatedActualPosition(i);
+    s->battery_volt = getBatteryVoltage() / 100.0f;
+    s->battery_ampere = getAmperage() / 100.0f;
+    s->battery_mah = getMAhDrawn();
+    s->battery_cells = getBatteryCellCount();
+    s->battery = (port_battery_state_t)getBatteryState();
 }
 
 /* ---- ground station ----

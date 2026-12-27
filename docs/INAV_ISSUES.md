@@ -60,6 +60,23 @@ Read in INAV's branch `maintenance-10.x` on 2026-12-27: 1, 2, 4 and 5 are still 
 * **Here**: `send` never waits and never signals ([SPEC-IR-12]).
 * **Fix for INAV**: `send(…, MSG_DONTWAIT | MSG_NOSIGNAL)`.
 
+## 7. A broken battery wire gives full throttle
+* **Should**: with `THR_VBAT_COMP` on, the throttle rises a little as the battery voltage falls.
+* **Does**: `calculateThrottleCompensationFactor()` (`sensors/battery.c`) divides the full voltage by the measured one and has no limit. When the measurement fails in flight, the voltage goes to 0 and `flight/mixer.c` cuts the result only at full throttle.
+* **Proof**: flight `battery_comp` with our guard taken out, 2026-12-27: motor command 2047 and 777 m of climb in position hold. With the guard: 0.15 m. The test passes with the guard, so it does **not** notice when INAV is corrected.
+* **Effect**: a fly-away. Only with the option on (off by default) and a current sensor.
+* **Why nobody noticed**: it takes a broken wire in flight. How long INAV has had it was not looked up, nor whether the branch `maintenance-10.x` still has it.
+* **Here**: no compensation without a battery reading ([SPEC-IR-31]).
+* **Fix for INAV**: return 1 while `batteryState == BATTERY_NOT_PRESENT` or the voltage is 0; and a limit.
+
+## 8. After a calm flight INAV does not notice the landing
+* **Should**: after a return home or an automatic landing the motors stop.
+* **Does**: `updateLandingStatus()` looks for a landing only after `isMulticopterFlying()` was true once: throttle above hover and an average turn rate above 7 deg/s. A calm hover does not reach that. The aircraft stands on the ground with its motors on.
+* **Proof**: flight `calm_landing`, first half. The second half turns once with the yaw stick and disarms.
+* **Effect**: running propellers after a landing that the pilot believes finished. On purpose in part: it keeps INAV from disarming before take-off. Wind makes it rare outdoors.
+* **Here**: INAV's code; the pilot switches off ([SPEC-IR-33]).
+* **Fix for INAV**: also call it a flight when it was well above the take-off height for some seconds.
+
 ## Tests in INAV and Betaflight (counted 2026-12-27)
 | | Test files built | Test cases | Switched off (`.cc.txt`) |
 | :--- | ---: | ---: | ---: |

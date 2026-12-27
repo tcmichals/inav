@@ -13,7 +13,8 @@ constexpr double kG = 9.80665, kMass = 1.2, kArm = 0.11, kIxx = 0.011, kIyy = 0.
 constexpr double kMaxThrust = kMass * kG, kYawPerN = 0.016, kMotorLag = 0.03, kDrag = 0.35, kSpinDrag = 0.004;
 constexpr double kLat = 47.3977, kLon = 8.5456, kAlt = 488.0, kDeclination = 3.0 * M_PI / 180, kDip = 63.0 * M_PI / 180;
 constexpr double kEarthRadius = 6371000.0, kFieldCounts = 520.0;
-constexpr uint32_t kImuUs = 250, kMagUs = 100'000, kGpsUs = 125'000, kRcUs = 20'000;
+constexpr uint32_t kImuUs = 250, kMagUs = 100'000, kGpsUs = 125'000, kRcUs = 20'000, kBatteryUs = 50'000;
+constexpr double kCapacityMah = 5000, kOhm = 0.020, kAmperePerN = 1.3;   // 15 A in a hover
 
 Vec to_world(const std::array<double, 9>& R, Vec b) {
     return {R[0] * b.x + R[1] * b.y + R[2] * b.z, R[3] * b.x + R[4] * b.y + R[5] * b.z, R[6] * b.x + R[7] * b.y + R[8] * b.z};
@@ -56,9 +57,14 @@ void World::step(double dt, uint64_t now_us) {
     double total = 0;
     for (size_t i = 0; i < 4; ++i) {
         const double u = live && command[i] >= 48 ? (command[i] - 48) / 1999.0 : 0.0;
-        thrust[i] += (thrust_factor * kMaxThrust * (0.4 * u + 0.6 * u * u) - thrust[i]) * dt / (lag_factor * kMotorLag);
+        thrust[i] += (thrust_factor * (weaker ? volt * volt / (16.8 * 16.8) : 1) * kMaxThrust * (0.4 * u + 0.6 * u * u) - thrust[i]) * dt / (lag_factor * kMotorLag);
         total += thrust[i];
     }
+    ampere = 0.4 + kAmperePerN * total;
+    used_mah += ampere * dt / 3.6;
+    charge = std::max(0.0, charge - ampere * dt / 3.6 / kCapacityMah);
+    const double cell = charge > 0.1 ? 3.6 + 0.6 * (charge - 0.1) / 0.9 : 3.0 + 6 * charge;
+    volt = 4 * cell - kOhm * ampere;
     if (held) { omega = held_rate; vel = accel = {}; turn(R, omega, dt); return; }
     const double rr = thrust[0], fr = thrust[1], rl = thrust[2], fl = thrust[3];
     // Lift on the left turns the left side up (+x). Lift at the rear pushes the nose down (+y).
@@ -131,6 +137,12 @@ void World::send_due_packets(uint64_t now) {
         pkt::put<int32_t>(t, 28, int32_t(std::lround((-vel.z + noise(0.05)) * 1000)));
         pkt::put<uint16_t>(t, 32, 90);
         pkt::put<uint16_t>(t, 34, 140);
+        send(t);
+    }
+    if (battery_on && now % kBatteryUs == 0) {                 // what the power board gives: 1/21 of the voltage, 7.5 mV per ampere
+        pkt::Tlp64 t = pkt::make(pkt::kBattery);
+        pkt::put<uint16_t>(t, 0, uint16_t(std::lround(volt * 1000 / 21)));
+        pkt::put<uint16_t>(t, 2, uint16_t(std::lround(ampere * 7.5)));
         send(t);
     }
     if (rc_on && now % kRcUs == 0) {

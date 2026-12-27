@@ -25,7 +25,7 @@ function(inav_real_apply)
     target_link_libraries(SITL.elf PRIVATE ${INAV_REAL_LIBS} stdc++)
     # Link-time optimization ignores --wrap without a word: INAV then runs on its own fake sensors (found 2026-12-26).
     set_target_properties(SITL.elf PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
-    foreach(f fakeGyroDetect fakeAccDetect fakeMagDetect gpsFakeHandle writeMotors lockMainPID clock_gettime usleep gyroInit gyroFilter gyroUpdateDynamicLpf send mspFcProcessCommand compassUpdate isHardwareHealthy
+    foreach(f fakeGyroDetect fakeAccDetect fakeMagDetect gpsFakeHandle writeMotors lockMainPID clock_gettime usleep gyroInit gyroFilter gyroUpdateDynamicLpf send mspFcProcessCommand compassUpdate isHardwareHealthy adcGetChannel calculateThrottleCompensationFactor
             configFileSetPath config_streamer_impl_unlock config_streamer_impl_lock config_streamer_impl_write_word systemReset bind
             blackboxWrite blackboxPrint blackboxDeviceFlush blackboxDeviceFlushForce blackboxDeviceOpen blackboxDeviceClose isBlackboxDeviceWorking blackboxReplenishHeaderBudget)
         target_link_options(SITL.elf PRIVATE -Wl,--wrap=${f})

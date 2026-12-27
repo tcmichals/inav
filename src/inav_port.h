@@ -18,11 +18,16 @@ typedef struct {
     uint8_t fix, sats;                      /* fix: 0 none, 2 = 2D, 3 = 3D */
 } port_gps_t;
 
+typedef enum { PORT_BATTERY_OK, PORT_BATTERY_LOW, PORT_BATTERY_EMPTY, PORT_BATTERY_NONE } port_battery_state_t;   /* as INAV's batteryState_e */
+
 typedef struct {
     bool armed, failsafe, rth, poshold, emergency_landing, gps_fix, mag_ok, height_ok, position_ok;
     uint32_t arming_flags, tasks_run;
     float roll_deg, pitch_deg, heading_deg; /* roll + right down, pitch + nose down, heading clockwise */
     float pos_neu_cm[3];
+    float battery_volt, battery_ampere, battery_mah;
+    int battery_cells;
+    port_battery_state_t battery;
 } port_status_t;
 
 void port_imu(const int16_t gyro[3], const int16_t acc[3]);
@@ -30,6 +35,7 @@ void port_imu_axis_dead(bool dead);
 void port_mag(const int16_t field[3]);
 void port_gps(const port_gps_t *g);
 void port_rc(const uint16_t *us, int count);
+bool port_battery(uint16_t voltage_mv, uint16_t current_mv);   /* at the converter's inputs; false: impossible, not used */
 
 int      port_task_index(port_task_t t);     /* index into INAV's cfTasks[] */
 int      port_task_count(void);
@@ -69,6 +75,8 @@ void sim_sleep_us(uint64_t us);
 void sim_settings_hook(void);                         /* called at the end of targetConfiguration() */
 void port_sim_settings(int failsafe_procedure, int failsafe_throttle);
 void port_sim_all_filters(void);
+void port_sim_throttle_compensation(void);
+bool port_sim_throttle_compensated(void);
 void port_sim_prepared(bool compass, bool accelerometer, int failsafe_throttle);
 void port_sim_bad_settings(void);
 bool port_sim_message(int what, const uint8_t *data, int size);

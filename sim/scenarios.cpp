@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] [SPEC-IR-29] docs/SPECIFICATION.md
+// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] [SPEC-IR-29] [SPEC-IR-31] [SPEC-IR-32] [SPEC-IR-33] docs/SPECIFICATION.md
 // Flights with a pass or fail result. INAV_SIM names the scenario. Expected values come from the movement of the aircraft.
 #include "profile.hpp"
 #include "abx_scheduler.hpp"
@@ -474,6 +474,98 @@ Task<void> angle_mode() {
     check(!st().armed && g_world.command[0] == 0, "switched off after landing", st().armed);
 }
 
+// The battery as INAV sees it, until it is nearly empty; and what happens when nothing measures it any more ([SPEC-IR-31]).
+Task<void> battery() {
+    auto& w = g_world;
+    w.weaker = true;
+    if (g_name == "battery_comp") check(port_sim_throttle_compensated(), "INAV raises the throttle as the voltage falls", 1);
+    w.battery_on = false;
+    co_await wait(3);
+    check(st().battery == PORT_BATTERY_NONE && st().battery_volt == 0, "nothing measured yet: INAV says no battery, V", st().battery_volt);
+    w.battery_on = true;
+    co_await climb_and_hold(8);
+    near("in a hover: volts, against the real ones", st().battery_volt, w.volt, 0.1);
+    near("in a hover: amperes, against the real ones", st().battery_ampere, w.ampere, 1);
+    check(st().battery_cells == 4 && st().battery == PORT_BATTERY_OK, "cells counted", st().battery_cells);
+    const double real = w.used_mah, seen = st().battery_mah;
+    co_await wait(60);
+    near("used in 60 s, mAh, against the real use", st().battery_mah - seen, w.used_mah - real, 5);
+    std::printf("  the battery goes down\n");
+    const double height = w.pos.z;
+    double low_at = 0, empty_at = 0, change = 0;
+    while (w.charge > 0.02) {
+        w.charge -= 0.0005; co_await wait(0.1);              // fast, but slow for INAV's filters
+        if (low_at == 0 && st().battery == PORT_BATTERY_LOW) low_at = w.volt / 4;
+        if (empty_at == 0 && st().battery == PORT_BATTERY_EMPTY) empty_at = w.volt / 4;
+        change = std::max(change, std::fabs(w.pos.z - height));
+    }
+    near("INAV says low at, V per cell", low_at, 3.5, 0.05);
+    near("INAV says empty at, V per cell", empty_at, 3.3, 0.05);
+    check(st().armed && change < 1.5, "holds its height all the way down, largest change, m", change);
+    w.charge = 0.8; co_await wait(5);
+    std::printf("  the converter stops\n");
+    const int before = *std::max_element(w.command.begin(), w.command.end());
+    w.battery_on = false;
+    int highest = 0;
+    double away = 0;
+    for (int i = 0; i < 1500; ++i) { co_await wait(0.01); highest = std::max<int>(highest, *std::max_element(w.command.begin(), w.command.end())); away = std::max(away, std::fabs(w.pos.z - height)); }
+    check(st().battery == PORT_BATTERY_NONE, "INAV says no battery, V", st().battery_volt);
+    check(st().armed && away < 1.5, "still at its height, largest change, m", away);
+    check(highest < before + 300, "highest motor command", highest);
+    w.battery_on = true; co_await wait(5);
+    near("measured again, V", st().battery_volt, w.volt, 0.1);
+    const uint32_t good = flight::g_count.battery;
+    const auto was = st().battery_volt;
+    w.alter = [](pkt::Tlp64& t) { if (t.wire.tag == pkt::kBattery) pkt::put<uint16_t>(t, 0, 65535); };
+    co_await wait(0.4);
+    w.alter = nullptr;
+    check(flight::g_count.battery_bad == 8 && flight::g_count.battery == good, "impossible values: refused, times", flight::g_count.battery_bad);
+    near("  the last good one stays, V", st().battery_volt, was, 0.1);
+}
+// The first flight: the converter is not built in yet (owner, 2026-12-27).
+Task<void> no_battery() {
+    g_world.battery_on = false;
+    co_await fly_out();
+    check(st().battery == PORT_BATTERY_NONE && flight::g_count.battery == 0, "never a battery reading, V", st().battery_volt);
+    mode(2000);
+    co_await land_at_home("return home without a battery reading");
+}
+// INAV looks for a landing only after it has seen a flight: throttle above hover and a turn rate above 7 deg/s (isMulticopterFlying()).
+// After a calm flight it lands and leaves the motors on ([SPEC-IR-33]). This shows it, and that the arm switch and one turn help.
+Task<void> calm_landing() {
+    co_await climb_and_hold(8);
+    mode(2000);
+    double t = 0;
+    while (t < 60 && !g_world.on_ground) { co_await wait(0.5); t += 0.5; }
+    co_await wait(20);
+    show("20 s after a calm landing");
+    check(g_world.on_ground && st().armed, "INAV leaves the motors on, highest command", *std::max_element(g_world.command.begin(), g_world.command.end()));
+    g_world.rc[4] = 1000; co_await wait(0.6);
+    check(!st().armed && g_world.command[0] == 0, "the arm switch stops them", g_world.command[0]);
+    mode(1000); sticks(1500, 1500, 1000, 1500);
+    co_await wait(3);
+    co_await climb_and_hold(8);
+    sticks(1500, 1500, 1500, 1700); co_await wait(2);
+    sticks(1500, 1500, 1500, 1500); co_await wait(2);
+    mode(2000);
+    co_await land_at_home("the same after one turn with the yaw stick");
+}
+// The receiver has lost the transmitter and goes on sending the last stick positions: a flight program can not tell that from a pilot who
+// holds still. This shows what happens, so that the receiver gets set up to stop instead ([SPEC-IR-32]).
+Task<void> rc_repeated() {
+    co_await climb_and_hold(8);
+    const auto from = g_world.pos;
+    sticks(1500, 1700, 1500, 1500);                          // the transmitter goes silent while the stick is forward
+    co_await wait(20);
+    const double way = std::hypot(g_world.pos.x - from.x, g_world.pos.y - from.y);
+    show("20 s of old sticks");
+    check(!st().failsafe && !st().rth, "INAV does not notice: no failsafe", st().failsafe);
+    check(way > 30, "it flies on, m", way);
+    g_world.rc_on = false; co_await wait(3);                 // a receiver that stops sending
+    check(st().failsafe && st().rth, "the receiver stops sending: INAV returns home", st().failsafe);
+    co_await land_at_home("home after that");
+}
+
 Task<void> main_task() {
     sim_run_packets();
     std::printf("scenario %s\n", g_name.c_str());
@@ -482,14 +574,15 @@ Task<void> main_task() {
                                  {"switched_off", switched_off}, {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}, {"bad_messages", bad_messages},
                                  {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"gps_jump_rth", gps_jump_rth}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"angle_mode", angle_mode},
                                  {"frame_heavy", other_aircraft}, {"frame_light", other_aircraft}, {"frame_slow_motors", other_aircraft}, {"frame_more_inertia", other_aircraft},
-                                 {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"gusts", other_aircraft}};
+                                 {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"gusts", other_aircraft},
+                                 {"battery", battery}, {"no_battery", no_battery}, {"calm_landing", calm_landing}, {"battery_comp", battery}, {"rc_repeated", rc_repeated}};
     bool found = false;
     for (const auto& i : items) if (g_name == i.name) { found = true; co_await i.fn(); }
     if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
     if (!g_queue_overflows && flight::g_rx.rejected() != 0) check(false, "packets lost in the queue", flight::g_rx.rejected());
     const auto& c = flight::g_count;
     if (g_world.alter == nullptr && g_name.find("damaged") == std::string::npos) check(c.gps_false == 0, "a good GPS is never called false, times", c.gps_false);
-    std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6);
+    std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s, battery %u\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6, c.battery);
     std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");
     gyro_filters_report();
     if (!profile::finish()) std::printf("recording: not all of it could be written\n");
@@ -503,5 +596,6 @@ bool sim_spawn_scenario() { return abstractx::spawn(main_task(), "scenario"); }
 extern "C" void sim_settings_hook(void) { const char* t = std::getenv("INAV_SIM_FAILSAFE_THROTTLE");
     port_sim_settings(2 /* return home */, t ? std::atoi(t) : 1370);
     if (std::getenv("INAV_SIM_ALL_FILTERS")) port_sim_all_filters();
+    if (g_name == "battery_comp") port_sim_throttle_compensation();
     if (std::getenv("INAV_SIM_BAD_SETTINGS")) port_sim_bad_settings();
  }

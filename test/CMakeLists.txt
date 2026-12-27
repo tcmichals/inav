@@ -10,6 +10,8 @@ add_test(NAME blackbox_same COMMAND python3 ${CMAKE_SOURCE_DIR}/test/blackbox_sa
 add_test(NAME storage_stops COMMAND python3 ${CMAKE_SOURCE_DIR}/test/storage_stops.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20910)
 add_test(NAME ports_closed COMMAND python3 ${CMAKE_SOURCE_DIR}/test/ports_closed.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20970)
 set_tests_properties(ports_closed PROPERTIES TIMEOUT 60)
+add_test(NAME output_never_waits COMMAND python3 ${CMAKE_SOURCE_DIR}/test/output_never_waits.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20980)
+set_tests_properties(output_never_waits PROPERTIES TIMEOUT 90)
 add_test(NAME settings_safe COMMAND python3 ${CMAKE_SOURCE_DIR}/test/settings_safe.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20950)
 # Builds the aircraft's program first: minutes the first time, seconds after
 add_test(NAME aircraft_program COMMAND python3 ${CMAKE_SOURCE_DIR}/test/aircraft_program.py ${CMAKE_SOURCE_DIR} ${ABSTRACTX_PATH} ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20960)
@@ -19,7 +21,7 @@ set_tests_properties(blackbox_same PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 set_tests_properties(storage_stops realtime_refused settings_safe PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 4)
 set(port 21000)
 foreach(s axes hover wind sticks rth rc_loss rc_loss_short imu_loss imu_frozen imu_stuck imu_dropped stall bad_values mag_loss gps_loss gps_and_rc_loss no_arm bad_packets bad_messages switched_off
-          damaged_packets gps_jump gps_jump_rth dead_axis stall_long angle_mode frame_heavy frame_light frame_slow_motors frame_more_inertia frame_less_inertia vibration gusts)
+          damaged_packets gps_jump gps_jump_rth dead_axis stall_long angle_mode frame_heavy frame_light frame_slow_motors frame_more_inertia frame_less_inertia vibration gusts battery no_battery calm_landing battery_comp rc_repeated)
     add_test(NAME fly_${s} COMMAND ${CMAKE_SOURCE_DIR}/test/run_scenario.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${s} ${port})
     set_tests_properties(fly_${s} PROPERTIES TIMEOUT 120)
     math(EXPR port "${port} + 10")

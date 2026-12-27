@@ -37,3 +37,10 @@
 ## 2026-12-27: Missing packets were not counted
 * **product-bug** (ours): repeated IMU packets were noticed, missing ones not. Found by the owner's question whether packets get lost.
 * **process-gap**: our simulator numbered its packets; the E902 never does. The simulator now sends what the E902 sends: a time stamp only. Missing samples are counted from it, as the old program did on the A7Z.
+
+## 2026-12-27: Battery, printing, a receiver that repeats old sticks
+* **Decision** (owner): the remaining differences of INAV's Linux build are accepted, printing was to be fixed. The power board is a Matek FCHUB-12S V2; its converter comes after the first flight.
+* **product-bug** (ours and INAV's): a stuck terminal stopped the program, a broken ssh connection ended it. Fixed [SPEC-IR-30].
+* **product-bug** (INAV, 7): full throttle after a broken battery wire with `THR_VBAT_COMP`. Guarded [SPEC-IR-31].
+* **false-pass**: `battery_comp` first passed without testing anything, because INAV reads the option only at the start. Noticed because its numbers were the same as without the option. It now checks that the option is on, and was seen to fail without the guard.
+* **product-bug** (INAV, 8): the flight without a battery converter first failed at the end, still armed on the ground. The battery was not the reason: the same flight with it did the same. INAV does not notice the landing after a calm flight [SPEC-IR-33].

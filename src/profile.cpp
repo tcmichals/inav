@@ -29,7 +29,7 @@ void abstractx::hal::platform_event_buffers(EventBuffers& out) noexcept { out = 
 // The packet counters in the regular status report ([SPEC-IR-18]): events = packets taken, errors = packets lost or refused.
 void abstractx::hal::platform_runtime_stats(stats::PlatformStats& out) noexcept {
     const auto& c = flight::g_count;
-    const uint32_t refused = c.imu_old + c.unknown + c.gps_false;
+    const uint32_t refused = c.imu_old + c.unknown + c.gps_false + c.battery_bad;
     const stats::DriverStats all[] = {{"IMU", 1, c.imu, 0, c.imu_missed}, {"COMPASS", 2, c.mag, 0, 0}, {"GPS", 3, c.gps, 0, 0},
                                       {"RC", 4, c.rc, 0, 0}, {"MOTORS", 5, c.motor_packets, 0, 0}, {"REFUSED", 6, refused, 0, refused}};
     static_assert(std::size(all) <= stats::kMaxDrivers);

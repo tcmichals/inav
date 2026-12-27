@@ -14,14 +14,14 @@ States: **same** = no difference in what it does. **ours** = our code takes the 
 | `build/debug.h` | 1 | debug output | same |
 | `cms/cms.c` | 1 | size of a pointer | same |
 | `common/bitarray.c` | 1 | C instead of an ARM instruction | same |
-| `common/log.c` | 1 | log goes to stderr, on the flight thread | owner |
+| `common/log.c` | 1 | log goes to stderr | ours: never holds up the flight [SPEC-IR-30] |
 | `common/maths.c` | 1 | three vector functions in C instead of ARM's library | same |
 | `common/maths.h` | 1 | the same three | same |
-| `common/time.c` | 2 | date and time from Linux, not from GPS. A board without network and clock battery says 1970 in the blackbox | owner |
+| `common/time.c` | 2 | date and time from Linux, not from GPS. A board without network and clock battery says 1970 in the blackbox | accepted for now (owner, 2026-12-27) |
 | `common/utils.h` | 1 | memory sections | same |
 | `config/config_eeprom.c` | 2 | holds the DShot signal while flash is written; here writing never stops the flight thread | ours [SPEC-IR-26] |
 | `drivers/accgyro/accgyro.c` | 1 | interrupt of the IMU chip | ours: packets |
-| `drivers/adc.c` | 1 | no analog inputs: **battery voltage and current are not measured** | to do before the first hover (owner, 2026-12-27) |
+| `drivers/adc.c` | 1 | no analog inputs | ours: battery packets [SPEC-IR-31]. **On the board nothing sends them yet** |
 | `drivers/bus.c` | 3 | no SPI or I2C buses | ours: packets |
 | `drivers/exti.c` | 1 | interrupts from pins | not used |
 | `drivers/io.c` | 1 | pins | not used |
@@ -42,7 +42,7 @@ States: **same** = no difference in what it does. **ours** = our code takes the 
 | `flight/imu.h` | 1 | the same | ours [SPEC-IR-12] |
 | `flight/kalman.c` | 2 | square root in C | not used: the filter is off, see below |
 | `flight/mixer.c` | 3 | `writeMotors` does nothing | ours: motor packet |
-| `flight/servos.c` | 1 | `writeServos` does nothing: **no servos** | owner |
+| `flight/servos.c` | 1 | `writeServos` does nothing: **no servos** | accepted (owner, 2026-12-27) |
 | `io/serial.c` | 2 | serial ports are network ports | see `drivers/serial_tcp.c` |
 | `main.c` | 3 | program arguments, serial proxy | same |
 | `scheduler/scheduler.c` | 8 | sleeps between tasks | ours: AbstractX [SPEC-IR-03] |
@@ -57,6 +57,6 @@ States: **same** = no difference in what it does. **ours** = our code takes the 
 | What | State |
 | :--- | :--- |
 | Telemetry over the radio: CRSF, SmartPort, FrSky, HoTT, IBUS, Jeti, SRXL, GHST. The pilot sees no battery or GPS data on the transmitter | after the first hover (owner, 2026-12-27) |
-| `USE_GYRO_KALMAN` ("strange behaviour under x86" says INAV): stays off [SPEC-IR-10]; `USE_ADAPTIVE_FILTER` | owner |
+| `USE_GYRO_KALMAN` ("strange behaviour under x86" says INAV): stays off [SPEC-IR-10]; `USE_ADAPTIVE_FILTER` | accepted (owner, 2026-12-27) |
 | Barometer: only INAV's false one exists. The aircraft has none | accepted (owner, 2026-12-26 and 2026-12-27) |
-| LED strip, dashboard, camera control, VTX Tramp, ESC programming through the flight controller, PPM and PWM inputs, USB port | owner |
+| LED strip, dashboard, camera control, VTX Tramp, ESC programming through the flight controller, PPM and PWM inputs, USB port | accepted (owner, 2026-12-27) |

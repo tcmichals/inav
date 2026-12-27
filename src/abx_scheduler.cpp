@@ -4,6 +4,7 @@
 // run INAV's own task functions. All of it runs on one thread, so no two INAV functions ever overlap.
 #include "abx_scheduler.hpp"
 #include "gps_check.hpp"
+#include "output.hpp"
 #include "profile.hpp"
 #include "realtime_setup.hpp"
 #include "abstractx/deadline.hpp"
@@ -141,6 +142,9 @@ Task<void> packets() {
             run(PORT_TASK_RX);
             break;
         }
+        case pkt::kBattery:                                        // INAV's battery task reads it when it runs
+            ++(port_battery(pkt::get<uint16_t>(t, 0), pkt::get<uint16_t>(t, 2)) ? flight::g_count.battery : flight::g_count.battery_bad);
+            break;
         default: ++flight::g_count.unknown;                        // never read as another sensor
         }
     }
@@ -197,6 +201,7 @@ void start() {
     profile::started();
     if (ok && sim_enabled()) ok = sim_spawn_scenario();
     if (!ok) { std::fprintf(stderr, "AbstractX: could not start the INAV tasks\n"); std::exit(1); }
+    if (!sim_enabled() && !output::never_waits()) { std::fprintf(stderr, "no second process for the output: a slow terminal could hold up the flight\n"); std::exit(1); }
     // Last, so that the other threads keep all cores. Not in the simulator: it never sleeps and would take a core from the PC.
     if (!sim_enabled()) realtime::start_or_exit();
 }

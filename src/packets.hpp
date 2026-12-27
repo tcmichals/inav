@@ -8,7 +8,7 @@
 
 namespace pkt {
 using abstractx::Tlp64;
-enum Tag : uint8_t { kImu = 1, kGps = 2, kMag = 3, kRc = 6, kMotors = 7 };   // 7 is a proposal
+enum Tag : uint8_t { kImu = 1, kGps = 2, kMag = 3, kRc = 6, kMotors = 7, kBattery = 8 };   // 7 and 8 are proposals
 inline constexpr int kRcChannels = 6;
 
 inline Tlp64 make(Tag tag) {

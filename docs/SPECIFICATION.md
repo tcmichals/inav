@@ -136,6 +136,35 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Verified by**: `spec-change-review`; `fly_gps_jump`, `fly_gps_jump_rth`, `fly_damaged_packets`
 * **Implementation Target**: `src/gps_check.hpp`
 
+### `[SPEC-IR-30]` Printing Never Holds Up the Flight
+* **Why**: INAV and this program print on the flight thread. Measured on 2026-12-27: a terminal that stopped reading stopped the program; a terminal that went away, as when an ssh connection breaks, ended it. In the air both stop the motors.
+* **Requirement**: what is printed goes through a pipe that never waits to a second process, `inav_output`, which writes it to the terminal or file. When the pipe is full the text is lost and the flight goes on. The last words of a program that ends or crashes are still written.
+* **Requirement**: the program goes on when its terminal is gone (SIGHUP, SIGPIPE). It is stopped with Ctrl-C or SIGTERM. Without the second process it does not start.
+* **Limit**: lost text is not counted. A program started over ssh keeps running after the connection breaks, also on the ground: end it with `kill`. Simulated flights print directly.
+* **Verified by**: `spec-change-review`; `output_never_waits`
+* **Implementation Target**: `src/output.cpp`
+
+### `[SPEC-IR-31]` Battery Voltage and Current
+* **Hardware** (owner, 2026-12-27): Matek FCHUB-12S V2. It has no I2C. It gives two analog signals: 1/21 of the battery voltage, and 7.5 mV per ampere up to 440 A (its manual, Rev 1.0). An analog-to-digital converter on I2C has to measure them. **The first flight goes without it** (owner, 2026-12-27).
+* **Requirement**: a battery packet carries the voltages at the converter's inputs. INAV's own scales (`vbat_scale` 2100, `current_meter_scale` 75, from the manual), filters, cell count and warnings do the rest, so the ground station can calibrate as on any board.
+* **Requirement**: a value above 3300 mV is refused and counted. No packet for 0.5 s: INAV gets 0 and says "no battery". The flight goes on.
+* **Requirement**: without a reading INAV's throttle compensation (`THR_VBAT_COMP`, off by default) does nothing. INAV divides by the voltage there: in the simulator a broken battery wire gave full throttle and a climb of 777 m. See fault 7 in [INAV_ISSUES.md](INAV_ISSUES.md).
+* **Limit**: INAV only warns. It does not land, return home or refuse to arm because of the battery, and until telemetry exists the warning is seen at the ground station only. On the board nothing sends the packet yet. INAV's current ends at 327 A.
+* **Verified by**: `spec-change-review`; `fly_battery`, `fly_no_battery`, `fly_battery_comp`
+* **Implementation Target**: `src/inav_glue.c`, `src/packets.hpp`
+
+### `[SPEC-IR-32]` The Receiver Must Stop Sending When the Transmitter Is Lost
+* **Why**: a receiver that repeats the last stick positions looks like a pilot who holds still. In the simulator the aircraft flew 54 m in 20 s with INAV noticing nothing. When the packets stop, it returns home.
+* **Requirement**: the receiver is set to send nothing, or its failsafe flag, when the transmitter is lost. Checked on the bench by switching the transmitter off, before the first flight.
+* **Verified by**: `spec-change-review`; `fly_rc_repeated`
+* **Implementation Target**: `sim/scenarios.cpp`
+
+### `[SPEC-IR-33]` After a Calm Flight the Pilot Switches the Motors Off
+* **Why**: INAV disarms after a landing only if it noticed the flight before: throttle above hover and a turn rate above 7 deg/s. In the simulator a calm hover never reached that; the aircraft landed and the motors stayed on; 20 s later the highest command was 1299 of 2047, more than in the hover. After one turn with the yaw stick it disarmed.
+* **Requirement**: INAV's behaviour stays. After each landing the pilot uses the arm switch and does not wait for INAV; nobody goes near before the motors stand still.
+* **Verified by**: `spec-change-review`; `fly_calm_landing`
+* **Implementation Target**: `sim/scenarios.cpp`
+
 ### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
 * **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.
 * **Verified by**: `spec-change-review`; `aircraft_program`
