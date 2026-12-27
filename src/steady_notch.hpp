@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// @impl [SPEC-IR-09] docs/SPECIFICATION.md
 // Notches that follow vibration, Betaflight's method. Why it and not INAV's: docs/GYRO_FILTERS.md. No Betaflight headers here.
 // @from betaflight common/filter.c: svfNotchInit, svfNotchUpdate, svfNotchApply, pt1FilterGain | same [SPEC-IR-09]: a notch that stays exact while its frequency moves; the sine comes from the C library, Betaflight's is an approximation
 // @from betaflight common/sdft.c: sdftInit, sdftPushBatch, sdftWinSq, updateEdges | same [SPEC-IR-09]: spectrum updated with every sample

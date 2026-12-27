@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// @impl [SPEC-IR-05] docs/SPECIFICATION.md
 #include "profile.hpp"
 #include "abstractx/hal/platform.hpp"
 #include "inav_port.h"

@@ -43,7 +43,8 @@ void gyro_filters_compare(const float inav[3], const float cpp[3]) {
     ++samples;
     float d = 0;
     for (int i = 0; i < 3; ++i) d = std::max(d, std::isfinite(cpp[i]) ? std::fabs(inav[i] - cpp[i]) : INFINITY);
-    if (std::memcmp(inav, cpp, 3 * sizeof(float)) != 0) ++different;
+    if (std::memcmp(inav, cpp, 3 * sizeof(float)) != 0 && ++different == 1)
+        std::fprintf(stderr, "gyro filters: C++ differs from INAV at sample %llu by %g deg/s\n", (unsigned long long)samples, double(d));
     largest = std::max(largest, d);
 }
 static std::vector<float> recording;

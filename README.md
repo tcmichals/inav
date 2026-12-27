@@ -7,8 +7,9 @@ INAV 9.1.1's own code flies; AbstractX runs it and brings the sensor packets. IN
 | Part | Code | Checked by |
 | :--- | :--- | :--- |
 | Scheduler | C++, AbstractX | same flights with INAV's own scheduler |
-| Sensor and motor connection | C and C++ | 13 flights, among them lost RC, GPS, compass and IMU |
-| Gyro filters | C++, INAV's method and Betaflight's | bit for bit against both originals |
+| Sensor and motor connection | C and C++ | 17 flights, among them lost RC, GPS, compass and IMU, a frozen IMU and a held-up Linux |
+| Ground station | INAV's C | settings kept, a vanishing and a silent client (Python over the network) |
+| Gyro filters | C++, INAV's method and Betaflight's | bit for bit against both originals, given their FFT and sine; ours are more exact (`docs/GYRO_FILTERS.md`) |
 | Rate control, mixer, attitude, position, navigation, failsafe | INAV's C, unmodified | flights |
 | E902 packets, motors on the A7Z | not started | |
 
@@ -19,7 +20,11 @@ INAV 9.1.1's own code flies; AbstractX runs it and brings the sensor packets. IN
 4. `docs/INAV_ISSUES.md`: faults found in INAV. `docs/BETAFLIGHT_VS_INAV.md`: which features are worth taking.
 5. `engineering_log.md`: what went wrong and why. `AGENTS.md`: rules for AI assistants.
 
+## Words
+E902: the small core of the A7Z that reads the sensors. SITL: INAV's name for its Linux build. TLP: the 64-byte packet. CTF: the profiler's file format. SpecTrace: the script that checks that requirements, code and tests name each other.
+
 ## Build and test
+Needs CMake, GCC, Python 3 and Ruby (for INAV's settings; a Ruby in `.tools/` is found too). The first run downloads Catch2.
 ```bash
 # INAV and Betaflight at their pinned commits come with `repo sync` of the flight workspace, into external/
 ABSTRACTX_PATH=<AbstractX checkout> ./build.sh

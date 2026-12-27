@@ -67,7 +67,7 @@ void World::step(double dt, uint64_t now_us) {
     omega.z += dt * (tq.z - kSpinDrag * w.z - (kIyy - kIxx) * w.x * w.y) / kIzz;
     const Vec up = to_world(R, {0, 0, total});
     accel = {(up.x - kDrag * (vel.x - wind.x)) / kMass, (up.y - kDrag * (vel.y - wind.y)) / kMass, (up.z - kDrag * (vel.z - wind.z)) / kMass - kG};
-    if (pos.z <= 0 && accel.z <= 0) {       // standing on the ground, level
+    if (pos.z <= 0 && (vel.z < 0 || accel.z <= 0)) {       // touches or stands on the ground, level
         if (!on_ground) impact_speed = std::max(impact_speed, -vel.z);
         on_ground = true;
         pos.z = 0; vel = accel = omega = {};
@@ -91,6 +91,11 @@ void World::send_due_packets(uint64_t now) {
             pkt::put_be16(t.wire.payload + 2 + 2 * i, s16((acc[i] + noise(0.01)) * 2048 + (i == 0 ? 1 : 0)));
             pkt::put_be16(t.wire.payload + 8 + 2 * i, s16((gyro[i] * 180 / M_PI + bias[i] + noise(0.1)) * 16.4));
         }
+        t.wire.sequence = ++imu_sequence;
+        t.wire.timestamp_ns = now * 1000;
+        if (imu_repeat && imu_sequence > 1) { t = last_imu; }                                    // the link hands over the same packet again
+        if (imu_stuck) std::memcpy(t.wire.payload, last_imu.wire.payload, sizeof t.wire.payload);  // new packets, but the chip's values stand still
+        last_imu = t;
         send(t);
     }
     if (mag_on && now % kMagUs == 0) {      // field points north (turned east by the declination) and down
@@ -158,3 +163,13 @@ extern "C" void sim_sleep_us(uint64_t us) {
     }
 }
 void sim_run_packets() { g_running = true; }
+// Linux gives the flight thread no time: the world goes on and packets pile up
+void sim_stall_us(uint64_t us) {
+    const uint64_t end = sim_now_us() + us;
+    while (sim_now_us() < end) {
+        const uint64_t tick = sim_now_us() + kStepUs;
+        g_now = tick;
+        sim::g_world.step(kStepUs * 1e-6, tick);
+        sim::g_world.send_due_packets(tick);
+    }
+}

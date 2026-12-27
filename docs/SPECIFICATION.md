@@ -13,13 +13,13 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Implementation Target**: `src/inav_glue.c`
 
 ### `[SPEC-IR-03]` AbstractX Runs INAV's Tasks
-* **Requirement**: an IMU packet runs the gyro task, then on every second packet the control task. Other packets run their own task. All remaining INAV tasks run at INAV's periods. Everything runs on one thread. 200 ms without an IMU packet disarms.
+* **Requirement**: an IMU packet runs the gyro task, then on every second packet the control task (exceptions: [SPEC-IR-11]). Other packets run their own task. All remaining INAV tasks run at INAV's periods. Everything runs on one thread. 200 ms without an IMU packet disarms.
 * **Verified by**: `spec-change-review`; the flights in `sim/scenarios.cpp`
 * **Implementation Target**: `src/abx_scheduler.cpp`
 
 ### `[SPEC-IR-04]` Same Flying as INAV's Own Scheduler
 * **Requirement**: the same simulated flights with `-DINAV_OWN_SCHEDULER=ON` give the same results, within the noise of the simulated sensors.
-* **Verified by**: `spec-change-review`; the comparison in `engineering_log.md`
+* **Verified by**: `spec-change-review`; one comparison by hand in `engineering_log.md`, before the C++ filters. No automatic test
 * **Implementation Target**: `src/scheduler_own.c`
 
 ### `[SPEC-IR-05]` INAV in AbstractX's Profiler
@@ -56,5 +56,40 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Verified by**: `spec-change-review`; `unit_tests`
 * **Implementation Target**: `src/gyro_filters.hpp`
 
+### `[SPEC-IR-11]` Old Data and Lost Time Do Not Reach the Control Loop
+* **Requirement**: an IMU packet with the number and time of the one before, or the 80th in a row with the same values (20 ms), is not a measurement. It runs nothing, so after 20 ms without new ones the FPGA stops the motors, and after 200 ms INAV disarms.
+* **Requirement**: when the flight thread was held up, all waiting IMU packets go into the gyro average and one control step follows. No step comes sooner than three quarters of the control period after the last one.
+* **Why**: the control loop divides by the time between two steps. In the simulator a pause of 2 ms was enough to tip the aircraft over (2026-12-27).
+* **Limit**: the queue holds 64 packets, 16 ms. In a longer pause the newest are lost. After more than 20 ms the FPGA has stopped the motors; what happens when they start again in the air is open.
+* **Verified by**: `spec-change-review`; `fly_imu_frozen`, `fly_imu_stuck`, `fly_stall`
+* **Implementation Target**: `src/abx_scheduler.cpp`
+
+### `[SPEC-IR-12]` The Ground Station Can Not Stop the Flight Program
+* **Requirement**: a ground station that vanishes, or asks and never reads, neither ends nor delays the flight program. An answer that does not fit into the network buffer is lost.
+* **Open**: INAV's port answers anybody in the network, without a password. It must not be reachable over the aircraft's Wi-Fi before that is decided.
+* **Verified by**: `spec-change-review`; `ground_disconnect`, `ground_silent_client`
+* **Implementation Target**: `src/inav_glue.c`
+
+### `[SPEC-IR-13]` Settings
+* **Requirement**: a changed and saved setting is there after a restart.
+* **Requirement**: settings this program can not fly with are put right each time INAV loads them: `REVERSIBLE_MOTORS` off (its idle value would turn disarmed motors at 46 %), `looptime` a multiple of 250 us.
+* **Verified by**: `spec-change-review`; `ground_settings`, `filters_bad_settings`
+* **Implementation Target**: `src/inav_glue.c`
+
+### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
+* **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.
+* **Verified by**: `spec-change-review`
+* **Implementation Target**: `src/no_simulator.cpp`
+
+## Before the first flight: settings the simulator has and the aircraft does not
+The flights pass with the left column. A new aircraft starts with the right one. **Nothing refuses to arm because of it yet.**
+
+| Setting | Simulator | INAV's default |
+| :--- | :--- | :--- |
+| `failsafe_procedure` | return home | **land where it is** |
+| `failsafe_throttle` | 1370 | **1000: motors stop when GPS is lost too** |
+| `nav_mc_hover_thr` | 1390 | 1300 |
+| `align_mag` | 0 degrees | 270 degrees, flipped |
+
 ## Not implemented yet
-Packets from the E902 over shared memory and motor packets back (stage 2 and 3), the RC and logging links, INAV's adaptive gyro filter (off by default) and the compass calibration check on Linux, settings for the notches (fixed values today), a distance sensor.
+Refusing to arm while the settings above are INAV's defaults. A settings file that survives a power cut while it is written (INAV overwrites it in place; a damaged one becomes the defaults). Thread priority, locked memory and a core of its own. What restarts the program after a crash, and in which order E902, FPGA and Linux start. Packets from the E902 over shared memory and motor packets back (stage 2 and 3), the RC and logging links, INAV's adaptive gyro filter (off by default) and the compass calibration check on Linux, settings for the notches (fixed values today), a distance sensor.

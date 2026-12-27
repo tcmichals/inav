@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// @verifies [SPEC-IR-03] [SPEC-IR-11] docs/SPECIFICATION.md
 // Flights with a pass or fail result. INAV_SIM names the scenario. Expected values come from the movement of the aircraft.
 #include "abx_scheduler.hpp"
 #include "world.hpp"
@@ -10,6 +11,7 @@
 using abstractx::coro::Task;
 using sim::g_world;
 void sim_run_packets();
+void sim_stall_us(uint64_t us);
 
 namespace {
 int g_failed = 0;
@@ -151,6 +153,50 @@ Task<void> imu_loss() {
     g_world.imu_on = true; co_await wait(1);
     check(!st().armed && g_world.command[0] == 0, "IMU back: motors stay off", g_world.command[0]);
 }
+// The link repeats its last packet, or the chip's values freeze: that is not a measurement.
+Task<void> imu_frozen() {
+    co_await climb_and_hold(8);
+    g_world.imu_repeat = true; co_await wait(0.25);
+    check(!st().armed, "same IMU packet for 0.25 s: disarmed", st().armed);
+    g_world.imu_repeat = false;
+}
+Task<void> imu_stuck() {
+    co_await climb_and_hold(8);
+    g_world.imu_stuck = true; co_await wait(0.3);
+    check(!st().armed, "IMU values stand still for 0.3 s: disarmed", st().armed);
+    g_world.imu_stuck = false;
+}
+// Linux holds the flight thread. Afterwards the packets that waited must not make the control loop jump.
+Task<void> stall() {
+    co_await climb_and_hold(8);
+    for (int ms : {2, 5, 10, 15}) {
+        co_await wait(2);
+        const uint32_t before = flight::g_count.motor_packets;
+        flight::g_command_low = 9999; flight::g_command_high = 0;
+        co_await wait(0.1);
+        const int normal = flight::g_command_high - flight::g_command_low;
+        flight::g_command_low = 9999; flight::g_command_high = 0;
+        sim_stall_us(uint64_t(ms) * 1000);
+        co_await wait(0.02);
+        const int after = flight::g_command_high - flight::g_command_low;
+        std::printf("  stall %2d ms: motor commands spread over %d DShot steps, %d before; %u steps\n", ms, after, normal, flight::g_count.motor_packets - before);
+        check(after < 3 * normal + 60, "motor commands after the stall stay near the ones before", after);
+        check(st().armed && std::fabs(g_world.roll_deg()) < 5 && std::fabs(g_world.pitch_deg()) < 5, "still level, deg", g_world.roll_deg());
+    }
+}
+// Known packets with impossible contents
+Task<void> bad_values() {
+    co_await climb_and_hold(8);
+    const auto good = g_world.rc;
+    for (auto& c : g_world.rc) c = 0;
+    co_await wait(3);
+    check(st().failsafe, "RC channels all 0 us: failsafe", st().failsafe);
+    check(st().armed && g_world.pos.z > 2, "still flying, height m", g_world.pos.z);
+    g_world.rc = good; co_await wait(3);
+    for (auto& c : g_world.rc) c = 65535;
+    co_await wait(3);
+    check(st().failsafe, "RC channels all 65535 us: failsafe", st().failsafe);
+}
 Task<void> mag_loss() {
     co_await climb_and_hold(8);
     check(st().mag_ok, "compass good before", st().mag_ok);
@@ -180,17 +226,21 @@ Task<void> gps_and_rc_loss() {
     // thinks (3.4 m/s here, 2026-12-26). This limit records that; it does not call it a soft landing.
     check(g_world.impact_speed < 4, "touchdown speed, m/s (hard: no height sensor left)", g_world.impact_speed);
 }
+void refused_for(uint32_t reasons, const char* what) { check((st().arming_flags & reasons) != 0, what, st().arming_flags); }   // fc/runtime_config.h
 Task<void> no_arm() {                        // each reason INAV must refuse
     g_world.gps_on = false;                  // never had a position
     co_await wait(12);
     g_world.rc[4] = 2000; co_await wait(0.5);
     check(!st().armed, "no GPS since start: refused", st().armed);
+    refused_for(1u << 11, "INAV names the reason: navigation unsafe");
     g_world.rc[4] = 1000; g_world.gps_on = true; co_await wait(8);
     g_world.rc[2] = 1500; co_await wait(0.2); g_world.rc[4] = 2000; co_await wait(0.5);
     check(!st().armed, "throttle up: refused", st().armed);
+    refused_for(1u << 19, "INAV names the reason: throttle");
     g_world.rc[4] = 1000; g_world.rc[2] = 1000; g_world.mag_on = false; co_await wait(5);
     g_world.rc[4] = 2000; co_await wait(0.5);
     check(!st().armed, "no compass: refused", st().armed);
+    refused_for((1u << 15) | (1u << 11), "INAV names the reason: hardware or navigation");
     g_world.rc[4] = 1000; g_world.mag_on = true; co_await wait(2);
     g_world.rc[4] = 2000; co_await wait(0.5);
     check(st().armed, "everything good again: arms", st().armed);
@@ -212,7 +262,7 @@ Task<void> main_task() {
     std::printf("scenario %s\n", g_name.c_str());
     struct Item { const char* name; Task<void> (*fn)(); };
     static const Item items[] = {{"axes", axes}, {"hover", hover}, {"wind", wind}, {"sticks", sticks_test}, {"rth", rth}, {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short},
-                                 {"imu_loss", imu_loss}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}};
+                                 {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}};
     bool found = false;
     for (const auto& i : items) if (g_name == i.name) { found = true; co_await i.fn(); }
     if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
@@ -230,4 +280,5 @@ bool sim_spawn_scenario() { return abstractx::spawn(main_task(), "scenario"); }
 extern "C" void sim_settings_hook(void) { const char* t = std::getenv("INAV_SIM_FAILSAFE_THROTTLE");
     port_sim_settings(2 /* return home */, t ? std::atoi(t) : 1370);
     if (std::getenv("INAV_SIM_ALL_FILTERS")) port_sim_all_filters();
+    if (std::getenv("INAV_SIM_BAD_SETTINGS")) port_sim_bad_settings();
  }

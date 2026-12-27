@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// @impl [SPEC-IR-07] [SPEC-IR-10] docs/SPECIFICATION.md
 // The gyro filters between the averaged gyro and the control loop, in C++. First C++ part of INAV ([SPEC-FLIGHT-18], [SPEC-IR-07]).
 // This version computes exactly what INAV computes, including two oddities marked INAV below. No INAV headers here.
 // @from inav common/filter.c: pt1FilterInit, pt1FilterApply, pt1FilterUpdateCutoff | same [SPEC-IR-07]: main low pass

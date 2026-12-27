@@ -1,3 +1,4 @@
+// @impl [SPEC-IR-04] docs/SPECIFICATION.md
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Comparison build (-DINAV_OWN_SCHEDULER=ON): INAV's scheduler.c decides what runs. Packets only leave their data here.
  * Used to show that the AbstractX scheduler does not change how INAV flies. Never for the aircraft. */

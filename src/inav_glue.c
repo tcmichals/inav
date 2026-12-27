@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
+ * @impl [SPEC-IR-02] [SPEC-IR-12] [SPEC-IR-13] docs/SPECIFICATION.md
  * INAV-side half of the adapter ([SPEC-FLIGHT-17]). The __wrap_ functions stand in for INAV's simulated drivers through the
  * linker (--wrap), so INAV's files stay as they are. Unlike those, these report "no new data" when there is none. */
 // @from inav target/SITL/config.c: targetConfiguration | different [SPEC-IR-02]: our settings
@@ -11,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/socket.h>
 #include "platform.h"
 #include "common/axis.h"
 #include "common/maths.h"
@@ -138,6 +140,7 @@ void __wrap_writeMotors(void)
 {
     __real_writeMotors();
     uint16_t out[4] = { 0 };
+    if (feature(FEATURE_REVERSIBLE_MOTORS)) { abx_motors(out, 4); return; }   /* its idle value would spin them; see validateAndFixTargetConfig() */
     const int idle = getThrottleIdleValue(), low = motorConfig()->mincommand, high = getMaxThrottle();
     for (int i = 0; i < 4 && i < getMotorCount(); i++) {
         if (motor[i] >= idle) out[i] = constrain((int)scaleRangef(motor[i], low, high, DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE), DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE);
@@ -177,6 +180,19 @@ void targetConfiguration(void)
     mode(3, BOXNAVRTH, 1, 1700, 2100);
     if (sim_enabled()) sim_settings_hook();
 }
+/* INAV calls this each time it loads the settings: what this program can not fly with is put right ([SPEC-IR-13]) */
+void validateAndFixTargetConfig(void)
+{
+    featureClear(FEATURE_REVERSIBLE_MOTORS);             /* only INAV's normal motor scaling is carried over */
+    const int step = 250;                                /* the control loop runs on IMU packets, one every 250 us; INAV accepts even 0 */
+    gyroConfigMutable()->looptime = constrain((gyroConfig()->looptime + step / 2) / step * step, step, 4000);
+}
+/* Settings that INAV accepts and that must not reach the motors, for a test */
+void port_sim_bad_settings(void)
+{
+    featureSet(FEATURE_REVERSIBLE_MOTORS);
+    gyroConfigMutable()->looptime = 0;
+}
 /* What a pilot would set after calibration and a hover: values of the simulated aircraft. */
 void port_sim_settings(int procedure, int throttle)
 {
@@ -212,6 +228,13 @@ void port_status(port_status_t *s)
     s->heading_deg = attitude.values.yaw / 10.0f;
     for (int i = 0; i < 3; i++) s->pos_neu_cm[i] = getEstimatedActualPosition(i);
 }
+
+/* ---- ground station ----
+ * INAV's drivers/serial_tcp.c sends on a socket that waits when the other side does not read, and a broken connection ends the program with a
+ * signal. Here a message that does not fit is lost instead; MSP has checksums and the ground station asks again ([SPEC-IR-12]). */
+// @from inav drivers/serial_tcp.c: tcpWritBuf | same [SPEC-IR-12]: INAV's function runs, only the send() inside it never waits
+ssize_t __real_send(int fd, const void *data, size_t size, int flags);
+ssize_t __wrap_send(int fd, const void *data, size_t size, int flags) { return __real_send(fd, data, size, flags | MSG_DONTWAIT | MSG_NOSIGNAL); }
 
 /* ---- simulated clock ---- */
 int __real_clock_gettime(clockid_t id, struct timespec *t);

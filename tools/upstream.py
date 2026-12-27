@@ -112,6 +112,9 @@ def changes(project, ref):
             work += 1
             print(f"\n## {path}: {t['name']}(), ours {t['at']} ({t['how']}: {t['why']})")
             print("gone in the new version" if b is None else "\n".join(difflib.unified_diff(a.splitlines(), b.splitlines(), "pinned", "new", lineterm="", n=2)))
+        rest = lambda text, fs: [l for l in functools.reduce(lambda t, f: t.replace(f, ""), fs.values(), text).splitlines() if l.strip()]
+        outside = list(difflib.unified_diff(rest(source(project, PIN[project], path), old), rest(new_src, new), "pinned", "new", lineterm="", n=1))
+        if outside: work += 1; print(f"\n## {path}: outside functions (constants, tables, types)\n" + "\n".join(outside))
         for name in new.keys() - old.keys():
             work += 1; print(f"\n## {path}: new function {name}()\n{new[name]}")
     print(f"\n{work} change(s) to carry over by hand" if work else "Nothing to carry over: none of the tagged functions changed")

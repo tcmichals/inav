@@ -1,4 +1,5 @@
 #!/bin/sh
+# @verifies [SPEC-IR-01] docs/SPECIFICATION.md
 # INAV must be exactly the pinned commit. When the first patch exists, this compares with pin + patches.
 pin=940b9281bbefb06b85d442ac5b456c81ae8672c9
 cd "$1/external/inav" || exit 1

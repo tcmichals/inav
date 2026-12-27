@@ -2,7 +2,7 @@
 
 Pin `940b9281`. Each has: what should happen, what happens, proof, why nobody noticed, what we do, and the fix as a pull request to INAV would have it.
 The tests named here pass **while INAV has the fault**. If one fails after a merge, INAV has fixed it.
-Read in INAV's branch `maintenance-10.x` on 2026-12-27: 1, 2, 4 and 5 are still there. Whether INAV has open reports about them was not found out (GitHub refused the search).
+Read in INAV's branch `maintenance-10.x` on 2026-12-27: 1, 2, 4 and 5 are still there (6 was not looked up). Whether INAV has open reports about them was not found out (GitHub refused the search).
 **Nothing has been sent to INAV.**
 
 ## 1. The D-term filter type is ignored
@@ -50,6 +50,15 @@ Read in INAV's branch `maintenance-10.x` on 2026-12-27: 1, 2, 4 and 5 are still 
 * **Why nobody noticed**: a comment took the place of a search, and there is no test.
 * **Here**: `RateKalman` limits the variance to 0 and starts again when the result is not a number.
 * **Fix for INAV**: `sqrtf(MAX(axisVar, 0.0f))`, a check of the gain, and the filter back on for Linux.
+
+## 6. A ground station can end or freeze INAV on Linux
+* **Should**: a lost connection has no effect on the flight code.
+* **Does**: `tcpWritBuf()` (`drivers/serial_tcp.c`) calls `send(…, 0)` on a socket that waits. If the other side vanished, Linux ends the program (SIGPIPE). If it is there and does not read, the only thread waits for it.
+* **Proof**: `test/ground_link.py`. Without our change: ended at the 24th broken connection; after 15 s with a silent client the program used no processor time any more.
+* **Effect**: none in a desktop simulator but a restart. On an aircraft: motors off.
+* **Why nobody noticed**: INAV's Linux build is made for the simulator.
+* **Here**: `send` never waits and never signals ([SPEC-IR-12]).
+* **Fix for INAV**: `send(…, MSG_DONTWAIT | MSG_NOSIGNAL)`.
 
 ## Tests in INAV and Betaflight (counted 2026-12-27)
 | | Test files built | Test cases | Switched off (`.cc.txt`) |

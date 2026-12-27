@@ -37,7 +37,7 @@ Between them only packets travel. Work moves to another processor by changing wh
 The ArduPilot column is general knowledge; its source was not read for this document.
 
 ## Rules that keep it so
-1. Flight code never runs in an interrupt and never waits.
+1. Flight code never runs in an interrupt and never waits while armed. INAV's own `delay()` calls stay in start-up, the CLI and saving.
 2. All flight code runs on one thread, so its data needs no locks. Another processor or thread shares only packets.
 3. Gyro first, then control, on the same packet.
 4. A task that must notice missing data also has a time limit.
@@ -54,6 +54,10 @@ microcontroller does not do this. On the Cubie A7Z:
 | Other work on the same core | the flight thread gets its own core | done for the earlier program; to do for this one |
 | Kernel interrupts on that core | moved to another core at start | cause of 2 ms delays with RPMsg; to do |
 | Writing logs or settings to disk | another thread on another core writes; the flight thread only queues a block ([SPEC-FLIGHT-20]) | to do; the trace file is still written on the flight thread |
+| The flight thread is held up and packets pile up | all go into the gyro average, then one control step ([SPEC-IR-11]) | flights with pauses of 2 to 15 ms |
+| The network does not take a message | the message is lost, nobody waits ([SPEC-IR-12]) | tested on the PC with a silent and a vanishing client |
+| INAV saves its settings | only while disarmed; it still holds the flight thread | to do: another thread |
+| INAV's blackbox writes a file | on the flight thread (`blackbox_io.c`) | to do, before the first flight with a log |
 | Linux stops completely | the FPGA stops the motors 20 ms after the last command | rule; to be tested on the board with this program |
 | Nobody sees a delay | every INAV task and IMU to motor command are in the profiler | works on the PC |
 
@@ -75,7 +79,7 @@ On the PC no task is slow today: the control task takes 3.3 us and the IMU packe
 ## State of each platform
 | Platform | AbstractX | This flight program |
 | :--- | :--- | :--- |
-| Linux PC, simulator | runs | runs, 13 flights |
+| Linux PC, simulator | runs | runs, 17 flights |
 | Cubie A7Z: Linux and E902 | both run | not yet (stage 2 and 3) |
 | Pico 2, ESP32-P4, FreeRTOS | targets and a host exist | not tried |
 

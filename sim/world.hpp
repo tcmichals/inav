@@ -2,6 +2,7 @@
 // A small quadcopter and its sensors. World axes: x north, y west, z up. Body axes: x forward, y left, z up.
 // The physics is written from the movement of the aircraft, not from INAV's code.
 #pragma once
+#include "packets.hpp"
 #include <array>
 #include <cstdint>
 
@@ -18,6 +19,9 @@ struct World {
     bool held = false;                        // on a stand: turns with held_rate, does not move
     Vec held_rate;
     Vec wind;                                 // world, m/s
+    bool imu_repeat = false, imu_stuck = false;   // faults: the same packet again; new packets with old values
+    uint16_t imu_sequence = 0;
+    pkt::Tlp64 last_imu{};
     bool imu_on = true, mag_on = true, gps_on = true, rc_on = true;
     std::array<uint16_t, 6> rc{1500, 1500, 1000, 1500, 1000, 1000};   // A E T R arm mode
     // results

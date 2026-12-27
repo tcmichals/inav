@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// @impl [SPEC-IR-03] [SPEC-IR-11] docs/SPECIFICATION.md
 // AbstractX in the place of INAV's scheduler ([SPEC-FLIGHT-15] item 3): coroutines wait for a packet or a time and then
 // run INAV's own task functions. All of it runs on one thread, so no two INAV functions ever overlap.
 #include "abx_scheduler.hpp"
 #include "profile.hpp"
 #include "abstractx/deadline.hpp"
 #include "abstractx/host/posix_host.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -24,6 +26,27 @@ void run(int index) {
 }
 void run(port_task_t t) { run(port_task_index(t)); }
 
+// A packet that comes again, or a chip whose values stand still, is not a measurement ([SPEC-IR-11]). Noise alone changes the last digits of a
+// working ICM-42688-P in nearly every sample, so 80 equal samples in a row (20 ms at 4 kHz) mean that it stopped.
+class NewImuData {
+public:
+    bool operator()(const pkt::Tlp64& t) {
+        const bool numbered = t.wire.sequence != 0 || t.wire.timestamp_ns != 0;
+        const bool again = seen_ && numbered && t.wire.sequence == last_.wire.sequence && t.wire.timestamp_ns == last_.wire.timestamp_ns;
+        const bool equal = seen_ && std::memcmp(t.wire.payload + 2, last_.wire.payload + 2, 12) == 0;
+        equal_ = equal ? equal_ + 1 : 0;
+        last_ = t;
+        seen_ = true;
+        return !again && equal_ < kStoodStill;
+    }
+private:
+    static constexpr uint32_t kStoodStill = 80;
+    pkt::Tlp64 last_{};
+    uint32_t equal_ = 0;
+    bool seen_ = false;
+};
+NewImuData is_new;
+
 // Sensor and RC packets, in the order they arrive.
 Task<void> packets() {
     for (;;) {
@@ -34,12 +57,17 @@ Task<void> packets() {
         case pkt::kImu: {
             const int16_t acc[3] = {pkt::be16(p + 2), pkt::be16(p + 4), pkt::be16(p + 6)};
             const int16_t gyro[3] = {pkt::be16(p + 8), pkt::be16(p + 10), pkt::be16(p + 12)};
+            if (!is_new(t)) { ++flight::g_count.imu_old; break; }
             g_imu_taken = profile::on() ? profile::now() : 0;
             port_imu(gyro, acc);
             g_last_imu_us = port_micros();
             ++flight::g_count.imu;
             run(PORT_TASK_GYRO);                                   // always gyro first, then control
-            if (++g_imu_since_pid >= port_pid_divider()) {
+            // After a pause of the flight thread, the packets that waited all go into the gyro average, and one control step follows. A step for
+            // each would see almost no time between them, and the D-term divides by that time ([SPEC-IR-11]).
+            // INAV's scheduler keeps the time between two steps above the period; a quarter less is allowed here for packets that come early.
+            if (++g_imu_since_pid >= port_pid_divider() && flight::g_rx.empty() &&
+                port_micros() - port_task_last_run_us(port_task_index(PORT_TASK_PID)) >= port_task_period_us(port_task_index(PORT_TASK_PID)) * 3 / 4) {
                 g_imu_since_pid = 0;
                 run(PORT_TASK_PID);
                 port_realtime_callbacks();
@@ -143,7 +171,11 @@ extern "C" void abx_run_once(void) {
 
 extern "C" void abx_motors(const uint16_t* dshot, int count) {
     pkt::Tlp64 t = pkt::make(pkt::kMotors);
-    for (int i = 0; i < count; ++i) pkt::put<uint16_t>(t, static_cast<size_t>(2 * i), dshot[i]);
+    for (int i = 0; i < count; ++i) {
+        pkt::put<uint16_t>(t, static_cast<size_t>(2 * i), dshot[i]);
+        flight::g_command_low = std::min<int>(flight::g_command_low, dshot[i]);
+        flight::g_command_high = std::max<int>(flight::g_command_high, dshot[i]);
+    }
     ++flight::g_count.motor_packets;
     if (flight::g_motor_sink) flight::g_motor_sink(t);
     if (g_imu_taken != 0) { profile::span(profile::kImuToMotor, g_imu_taken); g_imu_taken = 0; }

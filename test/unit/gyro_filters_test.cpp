@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @verifies [SPEC-IR-07] [SPEC-IR-08] [SPEC-IR-09] docs/SPECIFICATION.md: the C++ gyro filters against the original C files of INAV and Betaflight
+// @verifies [SPEC-IR-07] [SPEC-IR-08] [SPEC-IR-09] [SPEC-IR-10] docs/SPECIFICATION.md: the C++ gyro filters against the original C files of INAV and Betaflight
 #include "catch_amalgamated.hpp"
 #include "gyro_filters.hpp"
 #include "inav_reference.h"
@@ -287,6 +287,8 @@ TEST_CASE("Kalman filter, with and without") {
         char line[160];
         std::snprintf(line, sizeof line, "%-20s %8.2f %14.2f %14.2f %22.2f\n", c.name, std::sqrt(e[0] / n), std::sqrt(e[1] / n), std::sqrt(e[2] / n), std::sqrt(e[3] / n));
         table += line;
+        CHECK(e[0] < e[1] * 1.02);                            // the reason to leave it off ([SPEC-IR-10])
+        CHECK(e[0] < e[2] * 1.02);
     }
     WARN(table);
 }
@@ -319,6 +321,8 @@ TEST_CASE("same as Betaflight") {
             const auto exact = against_betaflight<gyro::ExactSine>(in, loop, min_hz, q);
             WARN("with Betaflight's sine " << same.first << " deg/s; with the exact sine " << exact.first << " deg/s, " << 100 * exact.second << " % of samples over 0.5");
             CHECK(same.first == 0.0f);
+            CHECK(exact.first < 15);                          // what flies: a weak peak taken once and not the other time
+            CHECK(exact.second < 0.02);
         }
     }
 }
@@ -365,6 +369,7 @@ TEST_CASE("same as INAV on a recording", "[recording]") {
     std::vector<Sample> in;
     for (Sample s; f >> s[0] >> s[1] >> s[2];) in.push_back(s);
     REQUIRE(in.size() > 1000);
+    in.resize(in.size() / 2 * 2);                             // INAV takes every second sample and keeps its place in a static that no init resets
     uint32_t moved = 0;
     for (const auto& s : kSetups) CHECK(compare<InavFft>(s, in, moved) == 0.0f);
 }

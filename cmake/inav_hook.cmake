@@ -1,3 +1,4 @@
+# @impl [SPEC-IR-01] [SPEC-IR-02] docs/SPECIFICATION.md
 # Included by INAV's own build right after project(). Changes which files are compiled; changes no INAV file.
 # Left out, and what takes their place, are listed in patches/README.md.
 enable_language(CXX)
@@ -24,7 +25,7 @@ function(inav_real_apply)
     target_link_libraries(SITL.elf PRIVATE ${INAV_REAL_LIBS} stdc++)
     # Link-time optimization ignores --wrap without a word: INAV then runs on its own fake sensors (found 2026-12-26).
     set_target_properties(SITL.elf PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
-    foreach(f fakeGyroDetect fakeAccDetect fakeMagDetect gpsFakeHandle writeMotors lockMainPID clock_gettime usleep gyroInit gyroFilter gyroUpdateDynamicLpf)
+    foreach(f fakeGyroDetect fakeAccDetect fakeMagDetect gpsFakeHandle writeMotors lockMainPID clock_gettime usleep gyroInit gyroFilter gyroUpdateDynamicLpf send)
         target_link_options(SITL.elf PRIVATE -Wl,--wrap=${f})
     endforeach()
 endfunction()
