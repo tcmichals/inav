@@ -14,6 +14,8 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include "platform.h"
+#include "blackbox/blackbox.h"
+#include "blackbox/blackbox_io.h"
 #include "common/axis.h"
 #include "common/maths.h"
 #include "config/feature.h"
@@ -108,6 +110,13 @@ static bool magReadFn(magDev_t *d)
 }
 bool __wrap_fakeMagDetect(magDev_t *d) { d->init = magInitFn; d->read = magReadFn; return true; }
 
+/* An axis whose value stands still: INAV says "hardware failure" and does not arm. In flight nothing changes ([SPEC-IR-24]). */
+// @from inav sensors/diagnostics.c: isHardwareHealthy | different [SPEC-IR-24]: also false for a dead IMU axis
+static bool imuAxisDead;
+void port_imu_axis_dead(bool dead) { imuAxisDead = dead; }
+bool __real_isHardwareHealthy(void);
+bool __wrap_isHardwareHealthy(void) { return !imuAxisDead && __real_isHardwareHealthy(); }
+
 /* INAV's Linux build calls every compass calibrated. This is the check of INAV's other builds: never calibrated means default values. */
 // @from inav sensors/compass.c: compassUpdate | different [SPEC-IR-22]: INAV's function runs, then its own calibration check is put back
 void __real_compassUpdate(timeUs_t now);
@@ -196,6 +205,8 @@ void targetConfiguration(void)
     serialConfigMutable()->portConfigs[1].msp_baudrateIndex = BAUD_57600;
     featureClear(FEATURE_VBAT | FEATURE_CURRENT_METER | FEATURE_OSD);
     featureSet(FEATURE_GPS);
+    featureSet(FEATURE_BLACKBOX);                        /* into the recording, when there is one ([SPEC-IR-23]) */
+    blackboxConfigMutable()->device = BLACKBOX_DEVICE_FILE;
     rxConfigMutable()->receiverType = RX_TYPE_SIM;       /* channels come from port_rc() */
     gpsConfigMutable()->provider = GPS_FAKE;             /* solutions come from port_gps() */
     barometerConfigMutable()->baro_hardware = BARO_NONE;

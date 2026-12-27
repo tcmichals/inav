@@ -92,6 +92,20 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Verified by**: `spec-change-review`; `fly_no_arm`
 * **Implementation Target**: `src/inav_glue.c`
 
+### `[SPEC-IR-24]` One Dead Axis of the IMU: No Arming
+* **Requirement**: when one of the six IMU values stands still for 400 samples (0.1 s) while disarmed, the program does not arm; INAV names it as a hardware failure.
+* **Limit**: in flight nothing is done. A dead roll or pitch gyro turns the simulated aircraft over (measured 2026-12-27: down after 3.8 s with 15.6 m/s, motors still armed). A dead yaw gyro or accelerometer axis flies on. Switching the motors off by itself is the owner's decision: a false alarm would be a crash.
+* **Verified by**: `spec-change-review`; `fly_dead_axis`
+* **Implementation Target**: `src/abx_scheduler.cpp`, `src/inav_glue.c`
+
+### `[SPEC-IR-25]` What Wrong Data and Another Airframe Do Is Known
+* **Requirement**: simulated flights keep their place, within the limits in the test, with: damaged GPS, compass, RC and IMU packets; Linux held up for 30, 60 and 150 ms (the motors stop after 20 ms and start again in the air); weight +40 % and -30 %, motors half as fast, inertia doubled and halved; vibration of 100 deg/s and 2 g at 180 Hz; gusts of 2.5 m/s rms in 5 m/s wind.
+* **Requirement**: held up for 400 ms, it is disarmed in the air and the motors stay off ([SPEC-IR-11]).
+* **Known weakness, not fixed**: INAV follows a GPS that jumps. 50 m to the side: it flies 50 m away. 300 m up: it flies into the ground (2 m/s), because without a barometer nothing contradicts the GPS. The tests record this.
+* **Limit**: the vibration reaches the sensor only as one sine; the airframe stays symmetrical. Real data can differ.
+* **Verified by**: `spec-change-review`; `fly_damaged_packets`, `fly_gps_jump`, `fly_stall_long`, `fly_angle_mode`, `fly_vibration`, `fly_gusts`
+* **Implementation Target**: `sim/scenarios.cpp`, `sim/world.cpp`
+
 ### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
 * **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.
 * **Verified by**: `spec-change-review`
@@ -107,10 +121,17 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-16]` Recording Never Holds Up the Flight Thread
 * **Requirement**: the recording of `INAV_TRACE` is written by a second thread ([SPEC-TRACE-11] in AbstractX). A storage that stops does not delay the flight thread; what does not fit into the ring is lost and counted.
 * **Requirement**: with `INAV_REALTIME`, that thread stays off the flight thread's core.
-* **Limit**: INAV's own blackbox file and its settings file are still written by the flight thread. Stopped with a signal, the program loses the last moments of the recording.
+* **Limit**: INAV's settings file is still written by the flight thread. Stopped with a signal, the program loses the last moments of the recording.
 * **Rule**: the flight thread never calls `fflush(nullptr)`: it waits for every open file, the recording's too.
 * **Verified by**: `spec-change-review`; `storage_stops`, `trace_is_complete`
 * **Implementation Target**: `src/profile.cpp`
+
+### `[SPEC-IR-23]` INAV's Blackbox Goes into the Recording
+* **Requirement**: with `INAV_TRACE`, INAV's blackbox bytes are part of the recording ([SPEC-FLIGHT-26] in the `flight` repo). INAV's own code makes them and decides when to log; the flight thread only hands them over, at the latest after 0.1 s, and never writes a file for them. Without a recording INAV flies without a blackbox.
+* **Requirement**: `tools/get_blackbox.py` takes them out, one file for each arming, byte for byte what INAV would have written. Each part knows its place in the log, so the script says how many bytes are missing and where.
+* **Limit**: bytes lost before the last part that arrived are seen; a missing end is only seen from INAV's missing end mark. INAV's other blackbox devices are unchanged. A log of 45 s has about 2 frames that INAV's decoder can not read; INAV's own file has the same.
+* **Verified by**: `spec-change-review`; `blackbox_same`, `storage_stops`
+* **Implementation Target**: `src/blackbox_to_recording.c`, `src/profile.cpp`, `tools/get_blackbox.py`
 
 ### `[SPEC-IR-17]` The Flight Thread's Core, Priority and Memory
 * **Requirement**: `INAV_REALTIME=<core>:<priority>` gives the flight thread that core and real-time priority (`SCHED_FIFO`), and locks the program's memory. If one of the three fails, the program says which and ends.

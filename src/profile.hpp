@@ -8,6 +8,7 @@
 namespace profile {
 inline constexpr uint32_t kTask = 0xA0000000u;           // + INAV task number
 inline constexpr uint32_t kImuToMotor = 0xB0000001u;     // IMU packet taken from the queue to motor command
+inline constexpr uint8_t kBlackboxStream = 64;           // AbstractX uses the low stream numbers itself
 abstractx::Config config();                              // for abstractx::init()
 void started();                                          // after abstractx::init()
 bool finish();                                           // before the program ends; false: a part of the recording is lost

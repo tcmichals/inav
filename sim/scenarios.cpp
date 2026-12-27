@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] docs/SPECIFICATION.md
+// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] docs/SPECIFICATION.md
 // Flights with a pass or fail result. INAV_SIM names the scenario. Expected values come from the movement of the aircraft.
 #include "profile.hpp"
 #include "abx_scheduler.hpp"
@@ -17,6 +17,7 @@ void sim_stall_us(uint64_t us);
 
 namespace {
 int g_failed = 0;
+bool g_queue_overflows = false;           // the test makes the queue overflow on purpose
 const std::string g_name = std::getenv("INAV_SIM") ? std::getenv("INAV_SIM") : "";
 port_status_t st() { port_status_t s; port_status(&s); return s; }
 double wrap180(double d) { while (d > 180) d -= 360; while (d < -180) d += 360; return d; }
@@ -321,17 +322,147 @@ Task<void> bad_messages() {
     }
     check(!port_sim_message(kPassthrough, serial, 2), "passthrough in flight: refused", 0);
 }
+struct Seen { double seconds = 0, tilt = 0, away = 0, height_change = 0; };
+Task<Seen> watch(double seconds) {           // until the time is over, or the flight is
+    const auto from = g_world.pos;
+    Seen s;
+    for (; s.seconds < seconds && st().armed && !g_world.on_ground; s.seconds += 0.02) {
+        co_await wait(0.02);
+        s.tilt = std::max({s.tilt, std::fabs(g_world.roll_deg()), std::fabs(g_world.pitch_deg())});
+        s.away = std::max(s.away, std::hypot(g_world.pos.x - from.x, g_world.pos.y - from.y));
+        s.height_change = std::max(s.height_change, std::fabs(g_world.pos.z - from.z));
+    }
+    co_return s;
+}
+void check_holds(const Seen& s, double seconds, double tilt, double away, double height) {
+    check(s.seconds >= seconds - 0.1, "  flew on, s", s.seconds);
+    check(s.tilt < tilt, "  largest tilt, deg", s.tilt);
+    check(s.away < away, "  largest way from its place, m", s.away);
+    check(s.height_change < height, "  largest height change, m", s.height_change);
+}
+// Data that looks right and is not. Every nth packet of a kind gets random contents, as after a damage that no checksum caught.
+template <uint8_t kTag, int kEvery> void damage(pkt::Tlp64& t) {
+    static int n = 0;
+    if (t.wire.tag != kTag || ++n % kEvery != 0) return;
+    for (auto& b : t.wire.payload) { (void)g_world.noise(1); b = static_cast<uint8_t>(g_world.rng >> 20); }
+}
+Task<void> damaged_packets() {
+    co_await climb_and_hold(12);
+    struct Item { const char* what; void (*alter)(pkt::Tlp64&); double tilt, away; };   // GPS: it follows a wrong place for a moment and comes back
+    for (const Item& i : {Item{"every 8th GPS packet damaged", damage<pkt::kGps, 8>, 15, 6}, Item{"every 5th compass packet damaged", damage<pkt::kMag, 5>, 5, 2},
+                          Item{"every 25th RC packet damaged", damage<pkt::kRc, 25>, 5, 2}, Item{"every 400th IMU packet damaged", damage<pkt::kImu, 400>, 5, 2}}) {
+        std::printf("  %s\n", i.what);
+        g_world.alter = i.alter;
+        check_holds(co_await watch(15), 15, i.tilt, i.away, 3);
+        g_world.alter = nullptr;
+        co_await wait(3);
+    }
+}
+// INAV follows its GPS: with no barometer nothing else says where the aircraft is. These limits record that; they do not call it good.
+Task<void> gps_jump() {
+    co_await climb_and_hold(12);
+    g_world.alter = [](pkt::Tlp64& t) { if (t.wire.tag == pkt::kGps) pkt::put<int32_t>(t, 4, pkt::get<int32_t>(t, 4) + 4500); };
+    Seen s = co_await watch(20);
+    std::printf("  GPS position jumps 50 m north and stays there\n");
+    check(s.seconds > 19 && s.tilt < 40 && s.height_change < 2, "  flies on in one piece, largest tilt, deg", s.tilt);
+    near("  known weakness: it flies as far away as the GPS jumped, m", s.away, 50, 3);
+    g_world.alter = nullptr;
+    co_await wait(20);
+    g_world.alter = [](pkt::Tlp64& t) { if (t.wire.tag == pkt::kGps) pkt::put<int32_t>(t, 12, pkt::get<int32_t>(t, 12) + 300'000); };
+    s = co_await watch(30);
+    std::printf("  GPS height jumps up 300 m and stays there\n");
+    check(g_world.on_ground, "  known weakness: it flies into the ground, after s", s.seconds);
+    check(g_world.impact_speed < 4, "  impact, m/s", g_world.impact_speed);
+}
+template <int kAt> void hold_axis(pkt::Tlp64& t) { if (t.wire.tag == pkt::kImu) pkt::put_be16(t.wire.payload + kAt, 5); }
+Task<void> dead_axis() {
+    co_await wait(12);
+    int axis = 0;
+    for (const auto alter : {hold_axis<2>, hold_axis<4>, hold_axis<6>, hold_axis<8>, hold_axis<10>, hold_axis<12>}) {
+        g_world.alter = alter;
+        std::printf("  axis %d of the IMU stands still\n", axis++);
+        co_await try_arm(15, "  refused to arm");
+    }
+    g_world.alter = nullptr;
+    co_await climb_and_hold(8);
+    co_await wait(5);
+    check(st().armed && (st().arming_flags & (1u << 15)) == 0, "all axes good again: arms and flies", st().arming_flags);
+}
+// Linux holds the flight thread longer than the FPGA waits (20 ms): the motors stop in the air and start again.
+Task<void> stall_long() {
+    g_queue_overflows = true;
+    co_await climb_and_hold(12);
+    for (const int ms : {30, 60, 150}) {
+        std::printf("  held up for %d ms\n", ms);
+        const double height = g_world.pos.z;
+        sim_stall_us(uint64_t(ms) * 1000);
+        check_holds(co_await watch(8), 8, 8, 1, 2);
+        near("  back at its height, m", g_world.pos.z, height, 1);
+    }
+    sim_stall_us(400'000);
+    co_await wait(0.1);
+    check(!st().armed && g_world.command[0] == 0, "held up for 400 ms: disarmed in the air, motors stay off", st().armed);
+}
+// Another airframe, vibration or wind than INAV is set for. The scenario's name says which.
+Task<void> other_aircraft() {
+    auto& w = g_world;
+    if (g_name == "frame_heavy") w.mass_factor = 1.4;
+    if (g_name == "frame_light") w.mass_factor = 0.7;
+    if (g_name == "frame_slow_motors") w.lag_factor = 2;
+    if (g_name == "frame_more_inertia") w.inertia_factor = 2;
+    if (g_name == "frame_less_inertia") w.inertia_factor = 0.5;
+    if (g_name == "vibration") { w.shake_hz = 180; w.shake_gyro = 100; w.shake_acc = 2; }
+    co_await climb_and_hold(12);
+    if (g_name == "gusts") { w.wind = {-3, 4, 0}; w.gust = 2.5; }
+    co_await wait(20);                       // INAV learns the throttle for hovering
+    check_holds(co_await watch(20), 20, g_name == "gusts" ? 25 : 5, g_name == "gusts" ? 4 : 1.5, 1.5);
+}
+// Without position hold and GPS: the pilot holds the height by eye, as a person at the sticks would.
+Task<void> pilot(double seconds, double height, int a, int e, int r) {
+    for (double t = 0; t < seconds; t += 0.05) {
+        const double wanted = std::clamp((height - g_world.pos.z) * 0.8, -1.5, 1.5);
+        sticks(a, e, int(std::clamp(1390 + 120 * (wanted - g_world.vel.z), 1100.0, 1800.0)), r);
+        co_await wait(0.05);
+    }
+}
+Task<void> angle_mode() {
+    co_await arm();
+    g_world.gps_on = false;
+    co_await pilot(6, 6, 1500, 1500, 1500);
+    check(!st().poshold && !g_world.on_ground, "flying in angle mode without GPS, height m", g_world.pos.z);
+    co_await pilot(1, 6, 1700, 1500, 1500); check(g_world.roll_deg() > 5, "stick right: right side down, deg", g_world.roll_deg());
+    co_await pilot(1, 6, 1300, 1500, 1500); check(g_world.roll_deg() < -5, "stick left: left side down, deg", g_world.roll_deg());
+    co_await pilot(1.5, 6, 1500, 1500, 1500); check(std::fabs(g_world.roll_deg()) < 2, "stick back in the middle: level, deg", g_world.roll_deg());
+    co_await pilot(1, 6, 1500, 1700, 1500); check(g_world.pitch_deg() > 5, "stick forward: nose down, deg", g_world.pitch_deg());
+    co_await pilot(1, 6, 1500, 1300, 1500); check(g_world.pitch_deg() < -5, "stick back: nose up, deg", g_world.pitch_deg());
+    co_await pilot(1.5, 6, 1500, 1500, 1500); check(std::fabs(g_world.pitch_deg()) < 2, "stick back in the middle: level, deg", g_world.pitch_deg());
+    double h = g_world.heading_deg();
+    co_await pilot(1, 6, 1500, 1500, 1700); check(wrap180(g_world.heading_deg() - h) > 10, "yaw right: clockwise, deg", wrap180(g_world.heading_deg() - h));
+    co_await pilot(1, 6, 1500, 1500, 1500);
+    h = g_world.heading_deg();
+    co_await pilot(1, 6, 1500, 1500, 1300); check(wrap180(g_world.heading_deg() - h) < -10, "yaw left: counter-clockwise, deg", wrap180(g_world.heading_deg() - h));
+    mode(1500); co_await pilot(2, 6, 1500, 1500, 1500);
+    check(!st().poshold && std::fabs(g_world.roll_deg()) < 5, "position hold asked for without GPS: stays in angle mode, level, deg", g_world.roll_deg());
+    mode(1000); co_await pilot(2, 6, 1500, 1500, 1500);
+    for (double height = 6; height > -1 && !g_world.on_ground; height -= 0.03) co_await pilot(0.05, height, 1500, 1500, 1500);
+    check(g_world.on_ground && g_world.impact_speed < 1.5, "landed by hand, touchdown speed, m/s", g_world.impact_speed);
+    sticks(1500, 1500, 1000, 1500); g_world.rc[4] = 1000; co_await wait(0.6);
+    check(!st().armed && g_world.command[0] == 0, "switched off after landing", st().armed);
+}
 
 Task<void> main_task() {
     sim_run_packets();
     std::printf("scenario %s\n", g_name.c_str());
     struct Item { const char* name; Task<void> (*fn)(); };
     static const Item items[] = {{"axes", axes}, {"hover", hover}, {"wind", wind}, {"sticks", sticks_test}, {"rth", rth}, {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short},
-                                 {"switched_off", switched_off}, {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}, {"bad_messages", bad_messages}};
+                                 {"switched_off", switched_off}, {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}, {"bad_messages", bad_messages},
+                                 {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"angle_mode", angle_mode},
+                                 {"frame_heavy", other_aircraft}, {"frame_light", other_aircraft}, {"frame_slow_motors", other_aircraft}, {"frame_more_inertia", other_aircraft},
+                                 {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"gusts", other_aircraft}};
     bool found = false;
     for (const auto& i : items) if (g_name == i.name) { found = true; co_await i.fn(); }
     if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
-    if (flight::g_rx.rejected() != 0) check(false, "packets lost in the queue", flight::g_rx.rejected());
+    if (!g_queue_overflows && flight::g_rx.rejected() != 0) check(false, "packets lost in the queue", flight::g_rx.rejected());
     const auto& c = flight::g_count;
     std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6);
     std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");

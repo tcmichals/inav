@@ -34,7 +34,10 @@ void turn(std::array<double, 9>& R, Vec w, double dt) {
     R = o;
 }
 int16_t s16(double v) { return static_cast<int16_t>(std::lround(std::clamp(v, -32767.0, 32767.0))); }
-void send(const pkt::Tlp64& t) { (void)flight::g_rx.try_push(t); }
+void send(pkt::Tlp64 t) {
+    if (g_world.alter) g_world.alter(t);
+    (void)flight::g_rx.try_push(t);
+}
 }  // namespace
 
 double World::noise(double rms) {          // sum of uniforms, repeatable
@@ -53,7 +56,7 @@ void World::step(double dt, uint64_t now_us) {
     double total = 0;
     for (size_t i = 0; i < 4; ++i) {
         const double u = live && command[i] >= 48 ? (command[i] - 48) / 1999.0 : 0.0;
-        thrust[i] += (kMaxThrust * (0.4 * u + 0.6 * u * u) - thrust[i]) * dt / kMotorLag;
+        thrust[i] += (thrust_factor * kMaxThrust * (0.4 * u + 0.6 * u * u) - thrust[i]) * dt / (lag_factor * kMotorLag);
         total += thrust[i];
     }
     if (held) { omega = held_rate; vel = accel = {}; turn(R, omega, dt); return; }
@@ -62,11 +65,17 @@ void World::step(double dt, uint64_t now_us) {
     // A propeller turning clockwise (1 and 4) pushes the body counter-clockwise (+z).
     const Vec tq{kArm * (rl + fl - rr - fr), kArm * (rr + rl - fr - fl), kYawPerN * (rr + fl - fr - rl)};
     const Vec w = omega;
-    omega.x += dt * (tq.x - kSpinDrag * w.x - (kIzz - kIyy) * w.y * w.z) / kIxx;
-    omega.y += dt * (tq.y - kSpinDrag * w.y - (kIxx - kIzz) * w.z * w.x) / kIyy;
-    omega.z += dt * (tq.z - kSpinDrag * w.z - (kIyy - kIxx) * w.x * w.y) / kIzz;
+    omega.x += dt * (tq.x - kSpinDrag * w.x - (kIzz - kIyy) * w.y * w.z) / (inertia_factor * kIxx);
+    omega.y += dt * (tq.y - kSpinDrag * w.y - (kIxx - kIzz) * w.z * w.x) / (inertia_factor * kIyy);
+    omega.z += dt * (tq.z - kSpinDrag * w.z - (kIyy - kIxx) * w.x * w.y) / (inertia_factor * kIzz);
     const Vec up = to_world(R, {0, 0, total});
-    accel = {(up.x - kDrag * (vel.x - wind.x)) / kMass, (up.y - kDrag * (vel.y - wind.y)) / kMass, (up.z - kDrag * (vel.z - wind.z)) / kMass - kG};
+    if (gust > 0) {                          // noise through a one second filter, scaled to the wanted rms
+        const double k = std::sqrt(2 * dt);
+        gust_now = {gust_now.x * (1 - dt) + k * noise(gust), gust_now.y * (1 - dt) + k * noise(gust), gust_now.z * (1 - dt) + k * noise(gust / 3)};
+    }
+    const Vec air{wind.x + gust_now.x, wind.y + gust_now.y, wind.z + gust_now.z};
+    const double mass = mass_factor * kMass;
+    accel = {(up.x - kDrag * (vel.x - air.x)) / mass, (up.y - kDrag * (vel.y - air.y)) / mass, (up.z - kDrag * (vel.z - air.z)) / mass - kG};
     if (pos.z <= 0 && (vel.z < 0 || accel.z <= 0)) {       // touches or stands on the ground, level
         if (!on_ground) impact_speed = std::max(impact_speed, -vel.z);
         on_ground = true;
@@ -86,7 +95,8 @@ void World::send_due_packets(uint64_t now) {
     if (imu_on && now % kImuUs == 0) {
         const Vec f = to_body(R, {accel.x, accel.y, accel.z + kG});
         pkt::Tlp64 t = pkt::make(pkt::kImu);
-        const double acc[3] = {f.x / kG, f.y / kG, f.z / kG}, gyro[3] = {omega.x, omega.y, omega.z}, bias[3] = {0.4, -0.3, 0.2};
+        const double shake = on_ground ? 0 : std::sin(2 * M_PI * shake_hz * static_cast<double>(now) * 1e-6), sg = shake * shake_gyro * M_PI / 180;
+        const double acc[3] = {f.x / kG + shake * shake_acc, f.y / kG + shake * shake_acc, f.z / kG + shake * shake_acc}, gyro[3] = {omega.x + sg, omega.y + sg, omega.z + sg}, bias[3] = {0.4, -0.3, 0.2};
         for (int i = 0; i < 3; ++i) {
             pkt::put_be16(t.wire.payload + 2 + 2 * i, s16((acc[i] + noise(0.01)) * 2048 + (i == 0 ? 1 : 0)));
             pkt::put_be16(t.wire.payload + 8 + 2 * i, s16((gyro[i] * 180 / M_PI + bias[i] + noise(0.1)) * 16.4));

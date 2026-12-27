@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @impl [SPEC-IR-03] [SPEC-IR-11] docs/SPECIFICATION.md
+// @impl [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-24] docs/SPECIFICATION.md
 // AbstractX in the place of INAV's scheduler ([SPEC-FLIGHT-15] item 3): coroutines wait for a packet or a time and then
 // run INAV's own task functions. All of it runs on one thread, so no two INAV functions ever overlap.
 #include "abx_scheduler.hpp"
@@ -49,6 +49,26 @@ private:
 };
 NewImuData is_new;
 
+// One axis of a chip can fail alone. Its value then stands still while the others move ([SPEC-IR-24]). 400 equal samples are 0.1 s; a value
+// at the end of its range is a fast turn, not a fault.
+class DeadAxis {
+public:
+    bool operator()(const uint8_t* values) {                       // six values: accelerometer x y z, gyro x y z
+        bool dead = false;
+        for (size_t i = 0; i < 6; ++i) {
+            const int16_t v = pkt::be16(values + 2 * i);
+            equal_[i] = v == last_[i] && v < 32767 && v > -32767 ? equal_[i] + 1 : 0;
+            last_[i] = v;
+            dead = dead || equal_[i] >= 400;
+        }
+        return dead;
+    }
+private:
+    int16_t last_[6]{};
+    uint32_t equal_[6]{};
+};
+DeadAxis dead_axis;
+
 // IMU samples that never arrived, from the gaps between their time stamps: the E902 stamps its packets but does not number them ([SPEC-IR-15]).
 class MissedImuData {
 public:
@@ -78,6 +98,7 @@ Task<void> packets() {
             flight::g_count.imu_missed += missed(t.wire.timestamp_ns);
             g_imu_taken = profile::on() ? profile::now() : 0;
             port_imu(gyro, acc);
+            port_imu_axis_dead(dead_axis(p + 2));
             g_last_imu_us = port_micros();
             ++flight::g_count.imu;
             run(PORT_TASK_GYRO);                                   // always gyro first, then control

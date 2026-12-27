@@ -21,6 +21,10 @@ struct World {
     Vec wind;                                 // world, m/s
     int imu_drop_every = 0; uint32_t imu_dropped = 0;   // fault: every n-th IMU packet is lost on the way
     bool imu_repeat = false, imu_stuck = false;   // faults: the same packet again; new packets with old values
+    void (*alter)(pkt::Tlp64&) = nullptr;     // fault: changes a packet on its way; false data that looks right
+    double shake_hz = 0, shake_gyro = 0, shake_acc = 0;   // vibration that reaches the IMU: deg/s and g
+    double gust = 0;                          // m/s rms, changing over about a second
+    double mass_factor = 1, inertia_factor = 1, lag_factor = 1, thrust_factor = 1;   // another airframe than the one INAV is set for
     uint16_t imu_sequence = 0;
     pkt::Tlp64 last_imu{};
     bool imu_on = true, mag_on = true, gps_on = true, rc_on = true;
@@ -38,6 +42,7 @@ struct World {
     double noise(double rms);
     uint64_t rng = 0x9E3779B97F4A7C15ull;
     Vec accel;                                // world
+    Vec gust_now;
 };
 extern World g_world;
 }  // namespace sim

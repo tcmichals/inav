@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @impl [SPEC-IR-05] [SPEC-IR-18] docs/SPECIFICATION.md
+// @impl [SPEC-IR-05] [SPEC-IR-18] [SPEC-IR-23] docs/SPECIFICATION.md
 #include "profile.hpp"
 #include "abx_scheduler.hpp"
 #include "realtime_setup.hpp"
@@ -36,6 +36,16 @@ void abstractx::hal::platform_runtime_stats(stats::PlatformStats& out) noexcept 
     for (const auto& d : all) out.drivers[out.n_drivers++] = d;
 }
 
+extern "C" bool abx_recording(void) { return profile::on(); }
+extern "C" void abx_blackbox(uint16_t log, uint32_t offset, const uint8_t* data, int size) {
+    const struct { uint16_t log, size; uint32_t offset; } head{log, static_cast<uint16_t>(size), offset};     // tools/get_blackbox.py
+    static_assert(sizeof(head) == 8);
+    (void)abstractx::trace::g_tracer.emit_stream_packet(profile::kBlackboxStream, sizeof(head) + head.size, [&](uint8_t* to) {
+        std::memcpy(to, &head, sizeof(head));
+        std::memcpy(to + sizeof(head), data, head.size);
+    }, abstractx::hal::get_timer_driver().get_time_us());
+}
+
 abstractx::Config profile::config() {
     abstractx::Config c;
     const char* to = std::getenv("INAV_TRACE");
@@ -58,4 +68,4 @@ void profile::started() {
         std::fclose(f);
     }
 }
-bool profile::finish() { return abstractx::trace_finish(2'000); }
+bool profile::finish() { port_blackbox_finish(); return abstractx::trace_finish(2'000); }
