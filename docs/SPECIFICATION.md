@@ -19,7 +19,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 
 ### `[SPEC-IR-04]` Same Flying as INAV's Own Scheduler
 * **Requirement**: the same simulated flights with `-DINAV_OWN_SCHEDULER=ON` give the same results, within the noise of the simulated sensors.
-* **Verified by**: `spec-change-review`; one comparison by hand in `engineering_log.md`, before the C++ filters. No automatic test
+* **Verified by**: `spec-change-review`; one comparison by hand in `engineering_log.md`, repeated 2026-12-27 with the C++ filters. No automatic test
 * **Implementation Target**: `src/scheduler_own.c`
 
 ### `[SPEC-IR-05]` INAV in AbstractX's Profiler

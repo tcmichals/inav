@@ -28,3 +28,4 @@
 * **false-alarm**: `replay_flight` failed with up to 0.8 deg/s. INAV keeps a counter that no init resets; the recording had an odd number of samples, so every second comparison ran one sample apart.
 * **process-gap**: none of the 13 flights stopped time, repeated a packet or used the network. A fault nobody thought of can not fail a test; reviews by someone who did not write the code found them.
 * **Checked**: 35 of 35 tests; the program without the simulator builds and contains none of it. **Not checked**: the A7Z, real gyro data, load on the A7Z, the comparison build with INAV's scheduler and the new filters.
+* **Same flights with INAV's own scheduler** (`-DINAV_OWN_SCHEDULER=ON`, C++ filters in both): axes, hover, wind, sticks, return home, lost RC and lost GPS pass with both. INAV's scheduler runs 4 % fewer control steps, because it waits until more than the period has passed.
