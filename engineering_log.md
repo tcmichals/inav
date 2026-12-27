@@ -29,3 +29,7 @@
 * **process-gap**: none of the 13 flights stopped time, repeated a packet or used the network. A fault nobody thought of can not fail a test; reviews by someone who did not write the code found them.
 * **Checked**: 35 of 35 tests; the program without the simulator builds and contains none of it. **Not checked**: the A7Z, real gyro data, load on the A7Z, the comparison build with INAV's scheduler and the new filters.
 * **Same flights with INAV's own scheduler** (`-DINAV_OWN_SCHEDULER=ON`, C++ filters in both): axes, hover, wind, sticks, return home, lost RC and lost GPS pass with both. INAV's scheduler runs 4 % fewer control steps, because it waits until more than the period has passed.
+
+## 2026-12-27: `main` of the `inav` repository
+* **Decision** (owner): this program is `main` of the public `inav` repository. The old `main` is joined in as a second parent with none of its files, so its history stays and nothing was forced. The old code goes on in `flight-abstractx-path`.
+* Checked before publishing: no passwords, keys, home paths or outside addresses in any commit of this program.

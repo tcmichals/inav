@@ -13,6 +13,10 @@ INAV 9.1.1's own code flies; AbstractX runs it and brings the sensor packets. IN
 | Rate control, mixer, attitude, position, navigation, failsafe | INAV's C, unmodified | flights |
 | E902 packets, motors on the A7Z | not started | |
 
+What is proven and what is missing before a flight: `docs/FLIGHT_READY.md` in the `flight` repository. How we got here: `docs/LESSONS.md` there.
+
+This is the `main` branch of the `inav` repository since 2026-12-27; the checkout is called `inav-real`. The stopped C++ rewrite, with the E902 program and the chip drivers still in use, is on branch `flight-abstractx-path` and checked out as `inav`.
+
 ## Start here
 1. `docs/ARCHITECTURE.md`: the idea, and which processor does what.
 2. `docs/SPECIFICATION.md`: the requirements of this program. The system's are in the `flight` repo, [SPEC-FLIGHT-15] to [SPEC-FLIGHT-21].
