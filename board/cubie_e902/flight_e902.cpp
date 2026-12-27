@@ -135,8 +135,9 @@ ax::coro::Task<void> report_task() {
                            ax::hal::get_uart_driver().capabilities().rx_dma ? 1U : 0U);
         const auto& b = g_bridge.counters();
         const auto& l = g_link.counters();
-        hal::Trace::printf("motors: %u from INAV, %u passed, %u replaced, %u bad, %u old, %u no room, worst %u us, outputs on %u\n",
-                           b.commands, b.passed, b.replaced, b.bad, b.old, b.no_room, b.worst_us, b.enabled);
+        hal::Trace::printf("motors: %u from INAV, %u passed, %u replaced, %u bad, %u old, %u no room, worst %u us, outputs on %u, held %u%s\n",
+                           b.commands, b.passed, b.replaced, b.bad, b.old, b.no_room, b.worst_us, b.enabled,
+                           b.held, g_bridge.holds_motors() ? " NOW: disarm first" : "");
         hal::Trace::printf("rc: %u sent, %u bad, %u no answer\n", b.rc_sent, b.rc_bad, b.no_answer);
         hal::Trace::printf("fpga %s: crc %u, errors %u, status %u, bus %u\n", g_link.alive() ? "on" : "NO ANSWER", l.bad_crc,
                            l.fpga_errors, l.bad_status, l.bus_errors);

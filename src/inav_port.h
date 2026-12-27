@@ -75,7 +75,9 @@ bool sim_on_flight_thread(void);
 uint64_t sim_now_us(void);
 void sim_sleep_us(uint64_t us);
 void sim_settings_hook(void);                         /* called at the end of targetConfiguration() */
-void port_sim_settings(int failsafe_procedure, int failsafe_throttle);
+void port_sim_settings(int failsafe_throttle);
+void port_sim_lands_in_failsafe(void);
+bool port_sim_console(void);
 void port_sim_all_filters(void);
 void port_sim_throttle_compensation(void);
 bool port_sim_throttle_compensated(void);

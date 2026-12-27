@@ -56,4 +56,8 @@
 * **test-bug**: `ground_simulator_message` read a reply only once, but it can come in two pieces; it failed about one time in three. `aircraft_program` looked only for our own simulator.
 * **Decision** (owner): during a failsafe INAV ignores the arm switch until a stick is moved; that stays. The pilot moves a stick, then switches off [SPEC-IR-21].
 * **product-bug** (ours): our notches were blind below 70 Hz, although the specification said 50; the aircraft climbed away. Found by the second look, because the reviewer tried frequencies that our tests did not [SPEC-IR-09]. Fixed with finer steps in the spectrum.
-* **Open**: a dead accelerometer z axis makes it climb.
+* **product-bug** (ours, and INAV can not know): after 3 s without the FPGA the motors of the fallen aircraft started at full power. Found by the third look; our test had the FPGA gone for 50 ms only. The E902 now holds them until INAV has disarmed [SPEC-IR-34].
+* **product-bug** (INAV's default): a landing by failsafe is cut off after 20 s, wherever the aircraft is. All our flights used the simulator's own settings, so none showed it. Default changed, and return home is the default now [SPEC-IR-22].
+* **product-bug** (INAV): the console opens in flight if `#` came just before arming. Closed [SPEC-IR-12].
+* **process-gap**: the simulator set return home by itself. It now flies with the program's own failsafe settings; only the measured values (calibration, throttle) are its own.
+* **Open**: a dead accelerometer z axis, and shaking at 15 to 33 Hz, make it climb.

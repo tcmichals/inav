@@ -7,6 +7,7 @@
 #include <string.h>
 #include "platform.h"
 #include "config/parameter_group.h"
+#include "fc/cli.h"
 #include "fc/config.h"
 #include "fc/fc_msp.h"
 #include "fc/runtime_config.h"
@@ -65,6 +66,10 @@ mspResult_e __wrap_mspFcProcessCommand(mspPacket_t *cmd, mspPacket_t *reply, msp
     return __real_mspFcProcessCommand(cmd, reply, after);
 }
 
+// @from inav fc/cli.c: cliEnter | different [SPEC-IR-12]: not while armed; INAV looks when '#' comes, and opens the console 100 ms later
+void __real_cliEnter(serialPort_t *port);
+void __wrap_cliEnter(serialPort_t *port) { if (!ARMING_FLAG(ARMED)) __real_cliEnter(port); }
+
 // @from inav io/serial.c: serialPassthrough | dropped [SPEC-IR-12]: a loop without end; the console's command would stop the flight thread too
 void __wrap_serialPassthrough(serialPort_t *left, serialPort_t *right, serialConsumer *leftC, serialConsumer *rightC)
 {
@@ -92,6 +97,12 @@ bool port_sim_message(int what, const uint8_t *data, int size)
     mspPacket_t reply = { .buf = { .ptr = out, .end = out + sizeof out } };
     mspPostProcessFnPtr after = NULL;
     return mspFcProcessCommand(&cmd, &reply, &after) == MSP_RESULT_ACK;
+}
+/* INAV opens its console now, for a test; true: it is open */
+bool port_sim_console(void)
+{
+    cliEnter(findSerialPortUsageByIdentifier(SERIAL_PORT_USART1)->serialPort);
+    return cliMode;
 }
 /* A sum over all settings in memory */
 uint32_t port_sim_settings_sum(void)

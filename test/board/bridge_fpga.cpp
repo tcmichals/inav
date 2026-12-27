@@ -181,6 +181,19 @@ int main(int argc, char** argv) {
     run(75, &flying);
     check(t >= 0 && pins_say(flying) && g_rc.size() > rc_before + 2, "back: motors and RC work again", t);
 
+    std::puts("no answers for 250 ms");
+    check(!g_bridge.holds_motors(), "until now nothing is held back", c.held);
+    g_unplugged = true;
+    run(250, &flying);
+    check(pins_say(stopped), "the motors have stopped", g_esc[1].value);
+    g_unplugged = false;
+    int highest = 0;
+    for (int i = 0; i < 160; ++i) { run(0.25, &flying); for (const auto& e : g_esc) highest = std::max(highest, e.value); }
+    check(highest == 0 && g_bridge.holds_motors() && c.held > 0, "back for 40 ms: INAV sends, the motors never start, highest", highest);
+    run(2, &stopped);
+    t = wait_for(flying, 10, &flying);
+    check(t >= 0 && !g_bridge.holds_motors(), "INAV has disarmed and armed: they run again after FPGA ms", t);
+
     } else check(false, "motors, rc or faults", 0);
     uint32_t broken_frames = 0;
     for (const auto& e : g_esc) broken_frames += e.broken;

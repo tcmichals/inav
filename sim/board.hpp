@@ -11,6 +11,7 @@ void from_sensor(pkt::Tlp64 t);            // a sensor's packet at the E902
 void turn(uint64_t now_us);                // the E902's program and the FPGA
 void restart_e902(uint64_t off_us);        // faults
 void restart_fpga(uint64_t off_us);
+void unplug_fpga(uint64_t off_us);         // it keeps its power
 uint32_t enabled();                        // times the motor outputs were switched on
 uint32_t old_commands();
 uint32_t worst_us();                       // IMU sample to motor command at the E902

@@ -239,6 +239,8 @@ void targetConfiguration(void)
     gpsConfigMutable()->provider = GPS_FAKE;             /* solutions come from port_gps() */
     barometerConfigMutable()->baro_hardware = BARO_NONE;
     navConfigMutable()->general.flags.extra_arming_safety = NAV_EXTRA_ARMING_SAFETY_ON;   /* INAV's default arms without a GPS fix while the yaw stick is held right */
+    failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_RTH;
+    failsafeConfigMutable()->failsafe_off_delay = 0;     /* INAV's default stops the motors after 20 s, also when it is still high up */
     /* roll, pitch, yaw as INAV's quad X preset: 1 rear right, 2 front right, 3 rear left, 4 front left */
     static const motorMixer_t quadX[4] = { {1, -1, 1, -1}, {1, -1, -1, 1}, {1, 1, 1, 1}, {1, 1, -1, -1} };
     for (int i = 0; i < 4; i++) *primaryMotorMixerMutable(i) = quadX[i];
@@ -263,15 +265,15 @@ void port_sim_bad_settings(void)
     gyroConfigMutable()->looptime = 0;
 }
 /* What a pilot would set after calibration and a hover: values of the simulated aircraft. */
-void port_sim_settings(int procedure, int throttle)
+void port_sim_settings(int throttle)
 {
     accelerometerConfigMutable()->accZero.raw[X] = 1;    /* the simulated accelerometer has this offset */
     compassConfigMutable()->magZero.raw[X] = 1;          /* calibrated: not the default */
     compassConfigMutable()->mag_align = CW0_DEG;         /* INAV assumes 270 deg flipped unless told; the real mounting is open */
     batteryProfilesMutable(0)->nav.mc.hover_throttle = 1390;
     batteryProfilesMutable(0)->failsafe_throttle = throttle;
-    failsafeConfigMutable()->failsafe_procedure = procedure;
 }
+void port_sim_lands_in_failsafe(void) { failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_AUTO_LANDING; }
 /* One thing a new aircraft has not been given yet, for a test; true: given */
 void port_sim_prepared(bool compass, bool accelerometer, int failsafe_throttle)
 {

@@ -3,7 +3,7 @@
 # INAV must call our functions, not its own. gpsFakeHandle is called through a table: fly_gps_loss shows that ours runs.
 objdump -d -r "$1" > "${TMPDIR:-/tmp}/dis.$$" || exit 1
 bad=0
-for f in fakeGyroDetect fakeAccDetect fakeMagDetect lockMainPID writeMotors gyroInit gyroFilter gyroUpdateDynamicLpf usleep mspFcProcessCommand serialPassthrough systemReset compassUpdate isHardwareHealthy adcGetChannel calculateThrottleCompensationFactor blackboxWrite blackboxDeviceOpen config_streamer_impl_lock config_streamer_impl_unlock config_streamer_impl_write_word configFileSetPath clock_gettime; do
+for f in fakeGyroDetect fakeAccDetect fakeMagDetect lockMainPID writeMotors gyroInit gyroFilter gyroUpdateDynamicLpf usleep mspFcProcessCommand cliEnter serialPassthrough systemReset compassUpdate isHardwareHealthy adcGetChannel calculateThrottleCompensationFactor blackboxWrite blackboxDeviceOpen config_streamer_impl_lock config_streamer_impl_unlock config_streamer_impl_write_word configFileSetPath clock_gettime; do
     ours=$(grep -cE "(call|bl|jmp|b)[a-z]* .*<__wrap_$f>" "${TMPDIR:-/tmp}/dis.$$")
     echo "$f: $ours calls to ours"
     theirs=$(awk -v f="<$f>" '/^[0-9a-f]+ </ { in_function = $2 } index($0, f) && $0 !~ /^[0-9a-f]+ </ && in_function !~ /^<__wrap_/ { print in_function }' "${TMPDIR:-/tmp}/dis.$$")

@@ -77,7 +77,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: while armed, a ground station may only ask. Every message that changes something is refused, by a list of the questions that are allowed: settings, modes, missions, sticks, restarts, and messages that a later INAV adds.
 * **Requirement**: `MSP_SIMULATOR` and passthrough of a serial port are always refused. A restart into the boot loader, from a message or the console, starts the program again instead of ending it.
 * **Why**: second looks on 2026-12-27 brought the simulated aircraft down with one message, first with `MSP_SIMULATOR`, then by moving the arm switch's range (it fell from 9 m) and by changing the loop time. Passthrough held up the program for good.
-* **Limit**: no tuning from the ground station in flight. While disarmed everybody who reaches the port can change every setting and run the motors for a test. INAV's console does not open while armed.
+* **Limit**: no tuning from the ground station in flight. While disarmed everybody who reaches the port can change every setting and run the motors for a test. INAV's console does not open while armed, also not when `#` came just before arming: INAV opens it 100 ms later without looking again. That ground station connection is then dead until a restart.
 * **Verified by**: `spec-change-review`; `ground_disconnect`, `ground_silent_client`, `ground_simulator_message`, `ground_endings`, `fly_bad_messages`
 * **Implementation Target**: `src/ground_messages.c`, `src/ground_ports.c`
 
@@ -99,9 +99,10 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: with a compass that was never calibrated the program does not arm. INAV's Linux build leaves this check out; the check of its other builds is put back.
 * **Requirement**: with `failsafe_throttle` at or below the idle value (INAV's default is 1000) it does not arm, and names it as an invalid setting: with RC and height lost, INAV would stop the motors in the air.
 * **Requirement**: without a GPS fix it does not arm, also with the yaw stick held right. INAV's default lets that through (`nav_extra_arming_safety`); ours is ON.
+* **Requirement**: when RC is lost the aircraft comes home (`failsafe_procedure` RTH), and nothing but a landing or the pilot stops the motors (`failsafe_off_delay` 0). With INAV's defaults it lands where it is, and the motors stop 20 s later, wherever it is then: from 97 m it was cut off at 11 m and hit the ground at 12.8 m/s, from 187 m at 26 m/s (second look, 2026-12-27). The price: after a landing that INAV does not notice the motors stay on until the pilot switches off ([SPEC-IR-33]).
 * **Limit**: a `failsafe_throttle` a little above idle is accepted and nearly as deadly: with 1100 the simulated aircraft hit the ground at 25 m/s, with 1370 at 2.7. It arms with 23 degrees of tilt.
 * **Limit**: INAV's own ways around a refusal stay (emergency arming by the pilot, and a setting of the programming framework). A calibration that is there but wrong is not noticed. `failsafe_procedure`, `nav_mc_hover_thr` and `align_mag` are not checked. A wrong setting made while armed is refused at the next arming.
-* **Verified by**: `spec-change-review`; `fly_no_arm`, `fly_no_fix`
+* **Verified by**: `spec-change-review`; `fly_no_arm`, `fly_no_fix`, `fly_high_landing`
 * **Implementation Target**: `src/inav_glue.c`
 
 ### `[SPEC-IR-24]` One Dead Axis of the IMU: No Arming
@@ -112,6 +113,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 
 ### `[SPEC-IR-25]` What Wrong Data and Another Airframe Do Is Known
 * **Requirement**: simulated flights keep their place, within the limits in the test, with: damaged GPS, compass, RC and IMU packets; Linux held up for 30, 60 and 150 ms (the motors stop after 20 ms and start again in the air); weight +40 % and -30 %, motors half as fast, inertia doubled and halved; vibration of 100 deg/s and 2 g at 40, 60 and 180 Hz ([SPEC-IR-09]); gusts of 2.5 m/s rms in 5 m/s wind.
+* **Limit**: shaking of 100 deg/s at 15 to 33 Hz makes it climb over 100 m in 40 s, 400 deg/s at 60 Hz 32 m. No filter can take out 15 to 33 Hz: the control needs these frequencies. A soft mount or a loose arm shakes there; the first recording is checked for it before the second flight.
 * **Requirement**: held up for 400 ms, it is disarmed in the air and the motors stay off ([SPEC-IR-11]).
 * **GPS jumps**: see [SPEC-IR-29].
 * **Limit**: the vibration reaches the sensor only as one sine; the airframe stays symmetrical. Real data can differ.
@@ -183,10 +185,13 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: only the newest motor packet counts, and none is ever sent twice. When INAV stops sending, the FPGA stops the motors after 20 ms.
 * **Requirement**: refused for all four motors: a value of 1 to 47 (ESC commands) or above 2047, and a command whose IMU sample is older than 10 ms or from the future. A stop is always passed on.
 * **Requirement**: the motor outputs are switched on by the E902, and again within 20 ms after the FPGA has restarted.
+* **Requirement**: motors that the FPGA has stopped, because it was gone for 0.2 s or longer (FPGA started again, or its cable was off), do not start again by themselves. INAV keeps sending, it does not see this. The E902 sends stop instead, until INAV has disarmed once.
+* **Limit**: the link sends nothing to an FPGA that does not answer, so every broken wire between the two stops the motors after 20 ms, also one that only carries answers.
+* **Why**: with the FPGA gone for 3 s the simulated aircraft fell from 22 m, lay on the ground, and then all four motors started at full power (second look, 2026-12-27).
 * **Requirement**: six channels every 20 ms. If the FPGA marks one as bad, no RC packet is sent, so that INAV's failsafe acts.
 * **Requirement**: the E902 has no floating point unit. The GPS packet carries speed north and east in whole numbers and starts with a mark; a packet without the mark is refused and counted.
 * **Limit**: Linux can not wake the E902; it looks every 50 us. The program was never run on a board.
-* **Verified by**: `spec-change-review`; `bridge_motors`, `bridge_rc`, `bridge_faults`, `board_restarts`
+* **Verified by**: `spec-change-review`; `bridge_motors`, `bridge_rc`, `bridge_faults`, `board_restarts`, `board_fpga_gone`
 * **Implementation Target**: `board/cubie_e902/`
 
 ### `[SPEC-IR-35]` The Link to the E902

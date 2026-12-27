@@ -16,13 +16,14 @@ struct Fpga {
     uint32_t enable = 0;
     uint16_t throttle[4]{};
     uint64_t written_us = 0, off_until = 0;
+    bool timed_out(uint64_t now) const { return written_us == 0 || now - written_us > 20'000; }
 } g_fpga;
 uint64_t g_now = 0;
 Tlp64 g_answer[16];
 int g_answers = 0;
 
 bool to_fpga(const Tlp64& t) {
-    if (g_now < g_fpga.off_until) return true;                     // sent, and nobody there
+    if (g_now < g_fpga.off_until) return true;                     // as the real link: nothing is sent without an answer
     const uint32_t a = t.wire.target_address;
     if (t.wire.type == static_cast<uint8_t>(abstractx::TlpType::MemRead)) {
         Tlp64 c{};
@@ -80,7 +81,7 @@ void turn(uint64_t now) {
         g_old += b.counters().old - before.old;
         g_worst = std::max(g_worst, b.counters().worst_us);
     }
-    const bool live = g_fpga.enable == 0xF && g_fpga.written_us != 0 && now - g_fpga.written_us <= 20'000 && now >= g_fpga.off_until;
+    const bool live = g_fpga.enable == 0xF && !g_fpga.timed_out(now);
     for (size_t i = 0; i < 4; ++i) g_world.command[i] = live ? g_fpga.throttle[i] : uint16_t{0};
     if (live) g_world.last_command_us = g_fpga.written_us;
 }
@@ -92,6 +93,7 @@ void restart_e902(uint64_t off_us) {
     g_e902_off_until = g_now + off_us;
 }
 void restart_fpga(uint64_t off_us) { g_fpga = Fpga{}; g_fpga.off_until = g_now + off_us; }
+void unplug_fpga(uint64_t off_us) { g_fpga.off_until = g_now + off_us; }
 uint32_t enabled() { return g_enabled; }
 uint32_t old_commands() { return g_old; }
 uint32_t worst_us() { return g_worst; }

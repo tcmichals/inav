@@ -20,14 +20,18 @@ From INAV to the ESCs, and from the receiver to INAV: who does what, every way i
 | **Arm switch off during a failsafe** | **nothing until RC is back and roll, pitch or yaw is moved**; then INAV. The owner keeps this ([SPEC-IR-21]) | within 1 s of the stick | arm again |
 | INAV, Linux or its flight thread stops | FPGA | 20 ms | by itself, with the next command. After 0.2 s without IMU data INAV disarms: arm again |
 | No IMU data | INAV makes no command, FPGA | 20 ms | the same |
-| E902 stops or starts again | FPGA | 20 ms | by itself, once it sends again and INAV gets IMU data; after 0.2 s INAV has disarmed |
-| Cable between E902 and FPGA broken | FPGA | 20 ms | by itself |
-| FPGA starts again | its outputs are off after a start | at once | the E902 looks every 20 ms and switches them on; then the next command |
+| INAV sees that it has landed, or its failsafe ends | INAV sends 0 | at once | arm again |
+| E902 stops or starts again | FPGA | 20 ms | gone for less than 0.2 s: by itself, 190 ms cost 2.5 m of height. Longer: INAV has disarmed, **it falls** |
+| Cable between E902 and FPGA off, or any one wire of it | FPGA | 20 ms | gone for less than 0.2 s: by itself. Longer: **only after INAV has disarmed**, the E902 sends stop until then |
+| FPGA starts again | its outputs are off after a start | at once | the same; the E902 looks every 20 ms and switches the outputs on |
 | INAV sends a value of 1 to 47 or above 2047 | the E902 refuses the whole packet; FPGA if no good one follows | 20 ms | with the next good command |
 | The command's IMU sample is older than 10 ms | the same | 20 ms | the same |
 | Cable from FPGA to ESC broken | the ESC itself. **Not known: to be measured (M3)** | | |
 
-A motor can therefore start again in the air by itself after a gap of less than 0.2 s. That is wanted: the simulated aircraft lost less than 1 m of height after 50 ms. The simulated motors start at once; whether a real ESC does is not known (M5).
+After 0.2 s nothing starts by itself, whichever part was gone: the aircraft may lie on the ground by then. INAV does not notice that the FPGA is gone;
+the E902 does ([SPEC-IR-34]). How long the real E902 needs to start is not measured; if it is more than 0.2 s, an E902 that restarts in flight is a crash.
+
+A motor can start again in the air by itself after a gap of less than 0.2 s. That is wanted: the simulated aircraft lost less than 1 m of height after 50 ms. The simulated motors start at once; whether a real ESC does is not known (M5).
 
 The E902 never repeats a command. The FPGA does repeat the last one, for at most 20 ms.
 
@@ -42,9 +46,9 @@ The E902 never repeats a command. The FPGA does repeat the last one, for at most
 ### What each loss does
 | What happens | Seen by | Then |
 | :--- | :--- | :--- |
-| Receiver without power, all wires dead | FPGA marks them | no packet; INAV's failsafe after about 1 s: return home, or `failsafe_procedure` |
+| Receiver without power, all wires dead | FPGA marks them | no packet; INAV's failsafe after 0.9 s: return home. Gaps up to 0.8 s do nothing. Nothing stops the motors before a landing ([SPEC-IR-22]) |
 | One wire broken | FPGA marks it | the same: a flight with half the sticks is worse |
 | E902 or FPGA stops | no packet | the same, but the motors have stopped already |
 | Transmitter off, receiver stops sending | FPGA | the same |
 | **Transmitter off, receiver repeats the last sticks** | **nobody** | it flies on. The receiver must be set up not to do that ([SPEC-IR-32], M7) |
-| RC comes back | INAV | goes on with the failsafe until a stick is moved |
+| RC comes back | INAV | goes on with the failsafe until roll, pitch and yaw together are more than 50 us from the middle |

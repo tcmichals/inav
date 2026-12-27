@@ -322,6 +322,7 @@ Task<void> bad_messages() {
         check(st().armed && !g_world.on_ground && g_world.pos.z > 5, "still flying 5 s later, height m", g_world.pos.z);
     }
     check(!port_sim_message(kPassthrough, serial, 2), "passthrough in flight: refused", 0);
+    check(!port_sim_console(), "INAV's console, asked for just before arming: does not open", 0);
     // Every message number INAV has or could have, with contents of several sizes: nothing may change
     const uint32_t before = port_sim_settings_sum();
     const auto from = g_world.pos;
@@ -676,6 +677,36 @@ Task<void> board_restarts() {
     check(board_link::counters().restarts == 1, "Linux saw one restart of the E902", board_link::counters().restarts);
 }
 
+// The FPGA is gone so long that the aircraft has fallen. Its motors must not start by themselves when it is back.
+Task<void> fpga_gone() {
+    check(sim::board::on(), "this flight needs INAV_SIM_BOARD", sim::board::on());
+    const struct { const char* what; void (*fault)(uint64_t); } faults[] = {{"the FPGA is off for 3 s", sim::board::restart_fpga}, {"its cable is off for 3 s", sim::board::unplug_fpga}};
+    for (const auto& f : faults) {
+        co_await climb_and_hold(12);
+        std::printf("  %s\n", f.what);
+        f.fault(3'000'000); co_await wait(3);
+        check(st().armed && g_world.on_ground, "  fallen, INAV still armed", st().armed);
+        int highest = 0;
+        for (int i = 0; i < 1000; ++i) { co_await wait(0.005); for (const auto m : g_world.command) highest = std::max(highest, int(m)); }
+        check(st().armed && highest == 0, "  5 s after it is back: motors never started, highest command", highest);
+        g_world.rc[4] = 1000; sticks(1600, 1500, 1000, 1500); co_await wait(1);
+        check(!st().armed, "  switched off", st().armed);
+        mode(1000); sticks(1500, 1500, 1000, 1500); co_await wait(8);
+    }
+    co_await climb_and_hold(12);                       // switched off and on again: it flies
+}
+// RC lost high up, set to land where it is: INAV's default would stop the motors after 20 s, still in the air.
+Task<void> high_landing() {
+    port_sim_lands_in_failsafe();
+    co_await climb_and_hold(60);
+    g_world.rc_on = false;
+    double t = 0, off_at = -1;
+    for (; t < 150 && !g_world.on_ground; t += 0.1) { co_await wait(0.1); if (g_world.command[0] == 0 && off_at < 0) off_at = g_world.pos.z; }
+    check(g_world.on_ground && t > 20, "down after, s", t);
+    check(off_at < 0.5, "motors stopped at height, m (-1: not before the ground)", off_at);
+    check(g_world.impact_speed < 4, "touchdown speed, m/s", g_world.impact_speed);
+}
+
 Task<void> main_task() {
     sim_run_packets();
     std::printf("scenario %s\n", g_name.c_str());
@@ -685,17 +716,18 @@ Task<void> main_task() {
                                  {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"gps_jump_rth", gps_jump_rth}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"angle_mode", angle_mode},
                                  {"frame_heavy", other_aircraft}, {"frame_light", other_aircraft}, {"frame_slow_motors", other_aircraft}, {"frame_more_inertia", other_aircraft},
                                  {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"vibration_40", other_aircraft}, {"vibration_60", other_aircraft}, {"gusts", other_aircraft},
-                                 {"battery", battery}, {"no_battery", no_battery}, {"calm_landing", calm_landing}, {"battery_comp", battery}, {"rc_repeated", rc_repeated}, {"board_restarts", board_restarts}, {"gps_repeats", gps_repeats}, {"switch_in_failsafe", switch_in_failsafe}, {"no_fix", no_fix}};
+                                 {"battery", battery}, {"no_battery", no_battery}, {"calm_landing", calm_landing}, {"battery_comp", battery}, {"rc_repeated", rc_repeated}, {"board_restarts", board_restarts}, {"fpga_gone", fpga_gone}, {"high_landing", high_landing}, {"gps_repeats", gps_repeats}, {"switch_in_failsafe", switch_in_failsafe}, {"no_fix", no_fix}};
     bool found = false;
     for (const auto& i : items) if (g_name == i.name) { found = true; co_await i.fn(); }
     if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
     if (!g_queue_overflows && flight::g_rx.rejected() != 0) check(false, "packets lost in the queue", flight::g_rx.rejected());
     const auto& c = flight::g_count;
-    if (g_world.alter == nullptr && g_name.find("damaged") == std::string::npos && g_name != "gps_repeats") check(c.gps_false == 0, "a good GPS is never called false, times", c.gps_false);
+    if (g_world.alter == nullptr && g_name.find("damaged") == std::string::npos && g_name != "gps_repeats" && g_name != "fpga_gone")   // a crash looks like a jump
+         check(c.gps_false == 0, "a good GPS is never called false, times", c.gps_false);
     std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s, battery %u\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6, c.battery);
     if (sim::board::on()) {
         const auto l = board_link::counters();
-        const bool faults = g_name == "board_restarts";
+        const bool faults = g_name == "board_restarts" || g_name == "fpga_gone";
         check(l.taken > 1000 && l.motors_not_sent < (faults ? 200u : 1u), "through the board's memory: motor commands not sent", l.motors_not_sent);
         if (!faults) check(l.lost == 0 && sim::board::old_commands() == 0, "  packets lost and commands too old", l.lost + sim::board::old_commands());
         check(sim::board::worst_us() <= 1000, "  oldest IMU sample behind a motor command, us", sim::board::worst_us());
@@ -711,7 +743,7 @@ Task<void> main_task() {
 
 bool sim_spawn_scenario() { return (!sim::board::on() || sim::board::start()) && abstractx::spawn(main_task(), "scenario"); }
 extern "C" void sim_settings_hook(void) { const char* t = std::getenv("INAV_SIM_FAILSAFE_THROTTLE");
-    port_sim_settings(2 /* return home */, t ? std::atoi(t) : 1370);
+    port_sim_settings(t ? std::atoi(t) : 1370);
     if (std::getenv("INAV_SIM_ALL_FILTERS")) port_sim_all_filters();
     if (g_name == "battery_comp") port_sim_throttle_compensation();
     if (std::getenv("INAV_SIM_BAD_SETTINGS")) port_sim_bad_settings();
