@@ -85,6 +85,13 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Verified by**: `spec-change-review`; `ground_settings`, `filters_bad_settings`
 * **Implementation Target**: `src/inav_glue.c`
 
+### `[SPEC-IR-22]` Refuses to Arm Before It Is Set Up
+* **Requirement**: with a compass that was never calibrated the program does not arm. INAV's Linux build leaves this check out; the check of its other builds is put back.
+* **Requirement**: with `failsafe_throttle` at or below the idle value (INAV's default is 1000) it does not arm, and names it as an invalid setting: with RC and height lost, INAV would stop the motors in the air.
+* **Limit**: INAV's own ways around a refusal stay (emergency arming by the pilot, and a setting of the programming framework). A calibration that is there but wrong is not noticed. `failsafe_procedure`, `nav_mc_hover_thr` and `align_mag` are not checked. A wrong setting made while armed is refused at the next arming.
+* **Verified by**: `spec-change-review`; `fly_no_arm`
+* **Implementation Target**: `src/inav_glue.c`
+
 ### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
 * **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.
 * **Verified by**: `spec-change-review`
@@ -134,7 +141,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Implementation Target**: `tools/find_problems.py`
 
 ## Before the first flight: settings the simulator has and the aircraft does not
-The flights pass with the left column. A new aircraft starts with the right one. **Nothing refuses to arm because of it yet.**
+The flights pass with the left column. A new aircraft starts with the right one. **Only `failsafe_throttle` and a missing calibration are refused at arming ([SPEC-IR-22]).**
 
 | Setting | Simulator | INAV's default |
 | :--- | :--- | :--- |

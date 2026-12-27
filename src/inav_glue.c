@@ -28,6 +28,7 @@
 #include "fc/rc_controls.h"
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
+#include "fc/settings.h"
 #include "flight/failsafe.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
@@ -107,6 +108,19 @@ static bool magReadFn(magDev_t *d)
 }
 bool __wrap_fakeMagDetect(magDev_t *d) { d->init = magInitFn; d->read = magReadFn; return true; }
 
+/* INAV's Linux build calls every compass calibrated. This is the check of INAV's other builds: never calibrated means default values. */
+// @from inav sensors/compass.c: compassUpdate | different [SPEC-IR-22]: INAV's function runs, then its own calibration check is put back
+void __real_compassUpdate(timeUs_t now);
+void __wrap_compassUpdate(timeUs_t now)
+{
+    __real_compassUpdate(now);
+    const compassConfig_t *c = compassConfig();
+    bool never = true;
+    for (int i = 0; i < 3; i++) never = never && c->magZero.raw[i] == 0 && c->magGain[i] == 1024;
+    if (never) DISABLE_STATE(COMPASS_CALIBRATED);
+    else ENABLE_STATE(COMPASS_CALIBRATED);
+}
+
 /* ---- GPS ---- */
 static bool gpsFresh;
 void port_gps(const port_gps_t *g)
@@ -137,11 +151,23 @@ void __wrap_gpsFakeHandle(void)
 /* ---- RC ---- */
 void port_rc(const uint16_t *us, int count) { rxSimSetChannelValue((uint16_t *)us, count); }
 
+/* INAV's default failsafe_throttle, 1000, stops the motors in the air when RC and height are lost. INAV arms with it; this program does not.
+ * Shown like INAV's other wrong settings, and taken back only if we said it and INAV has no wrong setting of its own. */
+static void refuseDeadlyFailsafe(void)
+{
+    static bool refused;
+    const bool deadly = currentBatteryProfile->failsafe_throttle <= getThrottleIdleValue();
+    if (deadly && !ARMING_FLAG(ARMED)) ENABLE_ARMING_FLAG(ARMING_DISABLED_INVALID_SETTING);
+    else if (refused && !deadly && settingsValidate(NULL)) DISABLE_ARMING_FLAG(ARMING_DISABLED_INVALID_SETTING);
+    refused = deadly;
+}
+
 /* ---- motors: INAV's own DShot scaling (flight/mixer.c, not compiled for Linux) ---- */
 void __real_writeMotors(void);
 void __wrap_writeMotors(void)
 {
     __real_writeMotors();
+    refuseDeadlyFailsafe();                              /* every control step, also while disarmed */
     uint16_t out[4] = { 0 };
     if (feature(FEATURE_REVERSIBLE_MOTORS)) { abx_motors(out, 4); return; }   /* its idle value would spin them; see validateAndFixTargetConfig() */
     const int idle = getThrottleIdleValue(), low = motorConfig()->mincommand, high = getMaxThrottle();
@@ -200,10 +226,19 @@ void port_sim_bad_settings(void)
 void port_sim_settings(int procedure, int throttle)
 {
     accelerometerConfigMutable()->accZero.raw[X] = 1;    /* the simulated accelerometer has this offset */
+    compassConfigMutable()->magZero.raw[X] = 1;          /* calibrated: not the default */
     compassConfigMutable()->mag_align = CW0_DEG;         /* INAV assumes 270 deg flipped unless told; the real mounting is open */
     batteryProfilesMutable(0)->nav.mc.hover_throttle = 1390;
     batteryProfilesMutable(0)->failsafe_throttle = throttle;
     failsafeConfigMutable()->failsafe_procedure = procedure;
+}
+/* One thing a new aircraft has not been given yet, for a test; true: given */
+void port_sim_prepared(bool compass, bool accelerometer, int failsafe_throttle)
+{
+    compassConfigMutable()->magZero.raw[X] = compass;
+    accelerometerConfigMutable()->accZero.raw[X] = accelerometer;
+    accSetCalibrationValues();                           /* INAV looks at this one only when it loads the settings */
+    batteryProfilesMutable(0)->failsafe_throttle = failsafe_throttle;
 }
 /* Every gyro filter this build has, so that one flight goes through all of them. */
 void port_sim_all_filters(void)

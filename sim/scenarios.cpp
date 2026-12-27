@@ -261,6 +261,13 @@ Task<void> gps_and_rc_loss() {
     check(g_world.impact_speed < 4, "touchdown speed, m/s (hard: no height sensor left)", g_world.impact_speed);
 }
 void refused_for(uint32_t reasons, const char* what) { check((st().arming_flags & reasons) != 0, what, st().arming_flags); }   // fc/runtime_config.h
+Task<void> try_arm(int bit, const char* what) {
+    co_await wait(1);
+    g_world.rc[4] = 2000; co_await wait(0.5);
+    check(!st().armed && g_world.command[0] == 0, what, st().armed);
+    refused_for(1u << bit, "  INAV names the reason");
+    g_world.rc[4] = 1000; co_await wait(0.5);
+}
 Task<void> no_arm() {                        // each reason INAV must refuse
     g_world.gps_on = false;                  // never had a position
     co_await wait(12);
@@ -276,6 +283,17 @@ Task<void> no_arm() {                        // each reason INAV must refuse
     check(!st().armed, "no compass: refused", st().armed);
     refused_for((1u << 15) | (1u << 11), "INAV names the reason: hardware or navigation");
     g_world.rc[4] = 1000; g_world.mag_on = true; co_await wait(2);
+    port_sim_prepared(false, true, 1370); co_await try_arm(12, "compass never calibrated: refused");
+    port_sim_prepared(true, false, 1370); co_await try_arm(13, "accelerometer never calibrated: refused");
+    port_sim_prepared(true, true, 1000);  co_await try_arm(26, "INAV's default failsafe_throttle 1000: refused");
+    port_sim_prepared(true, true, 1370);
+    const double q = M_PI / 180;
+    g_world.held = true;
+    g_world.held_rate = {60 * q, 0, 0};  co_await wait(1); g_world.held_rate = {};
+    co_await try_arm(8, "tilted 60 deg: refused");
+    g_world.held_rate = {-60 * q, 0, 0}; co_await wait(1); g_world.held_rate = {}; g_world.held = false;
+    g_world.rc_on = false; co_await try_arm(18, "no RC link: refused");
+    g_world.rc_on = true; co_await wait(5);
     g_world.rc[4] = 2000; co_await wait(0.5);
     check(st().armed, "everything good again: arms", st().armed);
 }
