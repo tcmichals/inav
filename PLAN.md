@@ -1,6 +1,6 @@
 # Plan
 
-Changed 2026-12-26. The earlier plan (porting INAV and Betaflight to C++) is stopped; it is in git at `21886bc`.
+Changed 2026-12-26. The earlier plan (porting INAV and Betaflight to C++) is stopped; it is in git at `0a71586`.
 The requirements are `[SPEC-FLIGHT-15]` to `[SPEC-FLIGHT-17]` in `tcmichals/flight`, `docs/SPECIFICATION.md`. Open work items are in [TODO.md](TODO.md).
 
 ## Direction
