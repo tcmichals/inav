@@ -45,9 +45,10 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Implementation Target**: `test/unit/gyro_filters_test.cpp`
 
 ### `[SPEC-IR-09]` Vibration Notches Use Betaflight's Method
-* **Requirement**: three notches per axis follow the vibration, with Betaflight's search, from 50 Hz, Q 2.0. In every test signal the filtered gyro is closer to the true turn than with INAV's notches. `INAV_NOTCH=inav` or `off` chooses otherwise.
+* **Requirement**: three notches per axis follow the vibration, with Betaflight's search, 30 to 500 Hz, Q 2.6. In every test signal the filtered gyro is closer to the true turn than with INAV's notches. `INAV_NOTCH=inav` or `off` chooses otherwise.
 * **Why**: `docs/GYRO_FILTERS.md`. Chosen on made-up signals; to be confirmed with a flight log.
-* **Verified by**: `spec-change-review`; `unit_tests`
+* **Requirement**: vibration of 100 deg/s at 40, 60 and 180 Hz does not take the aircraft from its place. The first settings found nothing below 70 Hz: the aircraft climbed away.
+* **Verified by**: `spec-change-review`; `unit_tests`, `fly_vibration`, `fly_vibration_40`, `fly_vibration_60`
 * **Implementation Target**: `src/steady_notch.hpp`
 
 ### `[SPEC-IR-10]` The Kalman Gyro Filter Exists in C++ and Stays Off
@@ -65,19 +66,28 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Implementation Target**: `src/abx_scheduler.cpp`
 
 ### `[SPEC-IR-21]` The Arm Switch Stops the Motors in Flight
-* **Requirement**: switched off in flight, whatever mode INAV is in, all motors get the stop command within 0.4 s and stay off, also at full throttle. INAV itself waits `switch_disarm_delay` (0.25 s) in case the switch only flickered. The stop is sent again with every control step.
+* **Requirement**: switched off in flight, in angle mode, position hold or return home by switch, all motors get the stop command within 0.4 s and stay off, also at full throttle. INAV itself waits `switch_disarm_delay` (0.25 s) in case the switch only flickered. The stop is sent again with every control step.
+* **In a failsafe it does not** (owner, 2026-12-27: INAV's behaviour stays): INAV does not trust a receiver that was just lost, and ignores the switch until RC is back **and** roll, pitch or yaw is moved by 50 us; the throttle does not count. **The pilot moves a stick, then switches off.** This also holds after a landing by failsafe that INAV did not notice: in the simulator the motors were still on 31 s later.
 * **Limit**: the setting can be raised to 1 s. The way from the receiver to INAV and from the command to the real motors is not in this test (row M8).
-* **Verified by**: `spec-change-review`; `fly_switched_off`
+* **Verified by**: `spec-change-review`; `fly_switched_off`, `fly_switch_in_failsafe`
 * **Implementation Target**: `sim/scenarios.cpp`
 
 ### `[SPEC-IR-12]` The Ground Station Can Not Stop the Flight Program
 * **Requirement**: a ground station that vanishes, or asks and never reads, neither ends nor delays the flight program. An answer that does not fit into the network buffer is lost.
-* **Requirement**: INAV's `MSP_SIMULATOR` message is always refused, on every connection: INAV obeys it armed and in flight, and it stops the motor output or restarts the program. Passthrough of a serial port is refused while armed. INAV itself refuses a restart (`MSP_REBOOT`) while armed.
-* **Why**: found by a second look, 2026-12-27: one message brought the simulated aircraft down.
-* **Limit**: settings, modes and missions can still be changed in flight by anybody who reaches the port. Not looked at message by message.
-* **Open**: INAV's port answers anybody in the network, without a password. It must not be reachable over the aircraft's Wi-Fi before that is decided.
-* **Verified by**: `spec-change-review`; `ground_disconnect`, `ground_silent_client`, `ground_simulator_message`, `fly_bad_messages`
-* **Implementation Target**: `src/inav_glue.c`
+* **Requirement**: while armed, a ground station may only ask. Every message that changes something is refused, by a list of the questions that are allowed: settings, modes, missions, sticks, restarts, and messages that a later INAV adds.
+* **Requirement**: `MSP_SIMULATOR` and passthrough of a serial port are always refused. A restart into the boot loader, from a message or the console, starts the program again instead of ending it.
+* **Why**: second looks on 2026-12-27 brought the simulated aircraft down with one message, first with `MSP_SIMULATOR`, then by moving the arm switch's range (it fell from 9 m) and by changing the loop time. Passthrough held up the program for good.
+* **Limit**: no tuning from the ground station in flight. While disarmed everybody who reaches the port can change every setting and run the motors for a test. INAV's console does not open while armed.
+* **Verified by**: `spec-change-review`; `ground_disconnect`, `ground_silent_client`, `ground_simulator_message`, `ground_endings`, `fly_bad_messages`
+* **Implementation Target**: `src/ground_messages.c`, `src/ground_ports.c`
+
+### `[SPEC-IR-36]` The Network Shares Nothing with the Flight Thread
+* **Requirement**: the flight thread takes no lock that a network thread takes to pass on bytes, and a client that sends as fast as it can does not hold it up. INAV's `drivers/serial_tcp.c` locks for every byte: with a client that flooded, the flight thread waited 14 to 25 ms in each second (measured 2026-12-27).
+* **Requirement**: a full receive buffer makes the client wait; INAV's version overwrites it.
+* **Requirement**: when a port is taken, the program ends. So a second flight program with the same ports does not start. A second one with other ports can not open the link to the E902 ([SPEC-IR-35]).
+* **Limit**: at most 0.5 MB/s for each port. INAV's own prints still share a lock with other prints.
+* **Verified by**: `spec-change-review`; `ground_flood`, `ground_twice`
+* **Implementation Target**: `src/ground_ports.c`
 
 ### `[SPEC-IR-13]` Settings
 * **Requirement**: a changed and saved setting is there after a restart.
@@ -88,18 +98,20 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-22]` Refuses to Arm Before It Is Set Up
 * **Requirement**: with a compass that was never calibrated the program does not arm. INAV's Linux build leaves this check out; the check of its other builds is put back.
 * **Requirement**: with `failsafe_throttle` at or below the idle value (INAV's default is 1000) it does not arm, and names it as an invalid setting: with RC and height lost, INAV would stop the motors in the air.
+* **Requirement**: without a GPS fix it does not arm, also with the yaw stick held right. INAV's default lets that through (`nav_extra_arming_safety`); ours is ON.
+* **Limit**: a `failsafe_throttle` a little above idle is accepted and nearly as deadly: with 1100 the simulated aircraft hit the ground at 25 m/s, with 1370 at 2.7. It arms with 23 degrees of tilt.
 * **Limit**: INAV's own ways around a refusal stay (emergency arming by the pilot, and a setting of the programming framework). A calibration that is there but wrong is not noticed. `failsafe_procedure`, `nav_mc_hover_thr` and `align_mag` are not checked. A wrong setting made while armed is refused at the next arming.
-* **Verified by**: `spec-change-review`; `fly_no_arm`
+* **Verified by**: `spec-change-review`; `fly_no_arm`, `fly_no_fix`
 * **Implementation Target**: `src/inav_glue.c`
 
 ### `[SPEC-IR-24]` One Dead Axis of the IMU: No Arming
 * **Requirement**: when one of the six IMU values stands still for 400 samples (0.1 s) while disarmed, the program does not arm; INAV names it as a hardware failure.
-* **Limit**: in flight nothing is done. A dead roll or pitch gyro turns the simulated aircraft over (measured 2026-12-27: down after 3.8 s with 15.6 m/s, motors still armed). A dead yaw gyro or accelerometer axis flies on. The motors stay on, as in INAV (owner, 2026-12-27): a false alarm would be a crash. Looked at again when the real chip has been measured.
+* **Limit**: in flight nothing is done. A dead roll or pitch gyro turns the simulated aircraft over (measured 2026-12-27: down after 3.8 s with 15.6 m/s, motors still armed). A dead yaw gyro flies on, tilted 10 degrees. A dead accelerometer x or y is harmless; **a dead z climbs away**: 252 m in 15 s in position hold with a value near 0, 44 m with the last real value (second look, 2026-12-27). The motors stay on, as in INAV (owner, 2026-12-27): a false alarm would be a crash. Looked at again when the real chip has been measured.
 * **Verified by**: `spec-change-review`; `fly_dead_axis`
 * **Implementation Target**: `src/abx_scheduler.cpp`, `src/inav_glue.c`
 
 ### `[SPEC-IR-25]` What Wrong Data and Another Airframe Do Is Known
-* **Requirement**: simulated flights keep their place, within the limits in the test, with: damaged GPS, compass, RC and IMU packets; Linux held up for 30, 60 and 150 ms (the motors stop after 20 ms and start again in the air); weight +40 % and -30 %, motors half as fast, inertia doubled and halved; vibration of 100 deg/s and 2 g at 180 Hz; gusts of 2.5 m/s rms in 5 m/s wind.
+* **Requirement**: simulated flights keep their place, within the limits in the test, with: damaged GPS, compass, RC and IMU packets; Linux held up for 30, 60 and 150 ms (the motors stop after 20 ms and start again in the air); weight +40 % and -30 %, motors half as fast, inertia doubled and halved; vibration of 100 deg/s and 2 g at 40, 60 and 180 Hz ([SPEC-IR-09]); gusts of 2.5 m/s rms in 5 m/s wind.
 * **Requirement**: held up for 400 ms, it is disarmed in the air and the motors stay off ([SPEC-IR-11]).
 * **GPS jumps**: see [SPEC-IR-29].
 * **Limit**: the vibration reaches the sensor only as one sine; the airframe stays symmetrical. Real data can differ.
@@ -130,10 +142,11 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Why**: the aircraft has no barometer and must fly without one (owner, 2026-12-27). INAV has no check: in the simulator it flew 50 m after a jump of 50 m, and into the ground after 8.7 s when the height jumped up 300 m.
 * **Requirement**: while armed, a position more than 2.5 m + 5 m/s^2 * t^2 away from where the GPS's own speed (Doppler) says it must be, is false; t is the time since the last fix. The step is taken out, sideways and height each for themselves, and the flight goes on from where it is. When the GPS is back within the limit, it is used unchanged again.
 * **Requirement**: a speed that changes by more than 3 m/s + 10 m/s^2 * t is false; the last good one is used.
+* **Requirement**: a GPS that sends the same solution for more than 1 s in flight measures nothing: it is not passed on, and INAV sees that the GPS is gone. Before, the simulated aircraft drifted 77 m in 30 s of wind.
 * **Requirement**: a good GPS is never called false in any simulated flight. False ones are counted under `REFUSED` in the recording.
 * **Measured** (simulator, 2026-12-27): jumps of 50 m, 5 km, 300 m up and 300 m down: less than 0.1 m sideways and 0.5 m in height. Return home with a GPS that jumped 72 m sideways and 80 m up: landed 0.5 m from home.
 * **Limit**: which of the two positions was the true one is not known; the one before the jump is believed. If that was the false one, home is wrong by the jump. A position that creeps is noticed late: at 5 m/s the aircraft followed 6 m of 75 m; below about 0.8 m/s it is followed. A jump of 3 m in height moved it 2.8 m. After a gap without a fix the limit grows (after 5 s: 127 m). A GPS whose position and speed are false together is believed. The simulator's GPS has no slow wandering; a real one must be recorded first.
-* **Verified by**: `spec-change-review`; `fly_gps_jump`, `fly_gps_jump_rth`, `fly_damaged_packets`
+* **Verified by**: `spec-change-review`; `fly_gps_jump`, `fly_gps_jump_rth`, `fly_gps_repeats`, `fly_damaged_packets`
 * **Implementation Target**: `src/gps_check.hpp`
 
 ### `[SPEC-IR-30]` Printing Never Holds Up the Flight
@@ -161,12 +174,31 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 
 ### `[SPEC-IR-33]` After a Calm Flight the Pilot Switches the Motors Off
 * **Why**: INAV disarms after a landing only if it noticed the flight before: throttle above hover and a turn rate above 7 deg/s. In the simulator a calm hover never reached that; the aircraft landed and the motors stayed on; 20 s later the highest command was 1299 of 2047, more than in the hover. After one turn with the yaw stick it disarmed.
-* **Requirement**: INAV's behaviour stays. After each landing the pilot uses the arm switch and does not wait for INAV; nobody goes near before the motors stand still.
+* **Requirement**: INAV's behaviour stays. After each landing the pilot uses the arm switch and does not wait for INAV; after a failsafe a stick is moved first ([SPEC-IR-21]); nobody goes near before the motors stand still.
 * **Verified by**: `spec-change-review`; `fly_calm_landing`
 * **Implementation Target**: `sim/scenarios.cpp`
 
+### `[SPEC-IR-34]` The E902's Program: Sensors, Motors, Receiver
+* **Requirement**: one program on the E902 does the I/O: IMU, compass and GPS to INAV, INAV's motor packets to the FPGA, the FPGA's stick readings to INAV. It makes no flight decision.
+* **Requirement**: only the newest motor packet counts, and none is ever sent twice. When INAV stops sending, the FPGA stops the motors after 20 ms.
+* **Requirement**: refused for all four motors: a value of 1 to 47 (ESC commands) or above 2047, and a command whose IMU sample is older than 10 ms or from the future. A stop is always passed on.
+* **Requirement**: the motor outputs are switched on by the E902, and again within 20 ms after the FPGA has restarted.
+* **Requirement**: six channels every 20 ms. If the FPGA marks one as bad, no RC packet is sent, so that INAV's failsafe acts.
+* **Requirement**: the E902 has no floating point unit. The GPS packet carries speed north and east in whole numbers and starts with a mark; a packet without the mark is refused and counted.
+* **Limit**: Linux can not wake the E902; it looks every 50 us. The program was never run on a board.
+* **Verified by**: `spec-change-review`; `bridge_motors`, `bridge_rc`, `bridge_faults`, `board_restarts`
+* **Implementation Target**: `board/cubie_e902/`
+
+### `[SPEC-IR-35]` The Link to the E902
+* **Requirement**: `INAV_LINK=shm` connects INAV to the shared memory with the E902. If the device is missing or another program has it, the program says so and ends. Without `INAV_LINK` it runs without sensors, receiver and motors, and says so.
+* **Requirement**: when the E902 starts again in flight, its packets are followed and motor commands go to it again. Lost packets and motor commands that could not be sent are in the recording.
+* **Limit**: the real device was not tested with this program.
+* **Verified by**: `spec-change-review`; `board_hover`, `board_sticks`, `board_rth`, `board_rc_loss`, `board_restarts`, `aircraft_program`
+* **Implementation Target**: `src/board_link.cpp`
+
 ### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
 * **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.
+* **Requirement**: INAV's clients for X-Plane and RealFlight are in neither build. `--sim` ends the program: they would feed INAV with a simulator's data.
 * **Verified by**: `spec-change-review`; `aircraft_program`
 * **Implementation Target**: `src/no_simulator.cpp`
 
@@ -188,8 +220,9 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-23]` INAV's Blackbox Goes into the Recording
 * **Requirement**: with `INAV_TRACE`, INAV's blackbox bytes are part of the recording ([SPEC-FLIGHT-26] in the `flight` repo). INAV's own code makes them and decides when to log; the flight thread only hands them over, at the latest after 0.1 s, and never writes a file for them. Without a recording INAV flies without a blackbox.
 * **Requirement**: `tools/get_blackbox.py` takes them out, one file for each arming, byte for byte what INAV would have written. Each part knows its place in the log, so the script says how many bytes are missing and where.
+* **Requirement**: a restart erases no recording: the older file gets a number. If the file can not be made, the program does not start; if the storage refuses data in flight, it says so once and flies on.
 * **Limit**: bytes lost before the last part that arrived are seen; a missing end is only seen from INAV's missing end mark. INAV's other blackbox devices are unchanged. A log of 45 s has about 2 frames that INAV's decoder can not read; INAV's own file has the same.
-* **Verified by**: `spec-change-review`; `blackbox_same`, `storage_stops`
+* **Verified by**: `spec-change-review`; `blackbox_same`, `storage_stops`, `recording_kept`
 * **Implementation Target**: `src/blackbox_to_recording.c`, `src/profile.cpp`, `tools/get_blackbox.py`
 
 ### `[SPEC-IR-17]` The Flight Thread's Core, Priority and Memory
@@ -231,4 +264,4 @@ The flights pass with the left column. A new aircraft starts with the right one.
 | `align_mag` | 0 degrees | 270 degrees, flipped |
 
 ## Not implemented yet
-Refusing to arm while the settings above are INAV's defaults. Thread priority, locked memory and a core of its own. What restarts the program after a crash, and in which order E902, FPGA and Linux start. Packets from the E902 over shared memory and motor packets back (stage 2 and 3), the RC and logging links, INAV's adaptive gyro filter (off by default) and the compass calibration check on Linux, settings for the notches (fixed values today), a distance sensor.
+What restarts the program after a crash, and in which order E902, FPGA and Linux start. INAV's adaptive gyro filter (off by default), settings for the notches (fixed values today), a distance sensor. The E902's program and the link were never run on the A7Z. The battery converter and telemetry come after the first flight.

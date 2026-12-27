@@ -20,6 +20,8 @@ struct World {
     Vec held_rate;
     Vec wind;                                 // world, m/s
     int imu_drop_every = 0; uint32_t imu_dropped = 0;   // fault: every n-th IMU packet is lost on the way
+    bool gps_repeat = false; pkt::Tlp64 last_gps{};   // fault: the last solution again and again
+    int gps_fix = 3;
     bool imu_repeat = false, imu_stuck = false;   // faults: the same packet again; new packets with old values
     void (*alter)(pkt::Tlp64&) = nullptr;     // fault: changes a packet on its way; false data that looks right
     double shake_hz = 0, shake_gyro = 0, shake_acc = 0;   // vibration that reaches the IMU: deg/s and g

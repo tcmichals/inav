@@ -120,9 +120,7 @@ TEST_CASE("extreme input") {
             for (int i = 0; i < 8000; ++i) in[size_t(i)] = {value(i), -value(i), value(i) / 2};
             uint32_t moved = 0;
             for (const auto& s : kSetups) if (!s.kalman) CHECK(compare<InavFft>(s, in, moved) == 0.0f);   // INAV's Kalman breaks on these: fault 5
-            auto chosen = ours(kSetups[0]);
-            chosen.method = gyro::NotchMethod::Betaflight;
-            chosen.notch_q = 200;
+            const auto chosen = gyro::with_steady_notch(ours(kSetups[0]));
             gyro::Filters<> f;
             f.init(chosen);
             for (auto s : in) { f.run(s); for (float v : s) REQUIRE(std::fabs(v) < 6000); in.back() = s; }
@@ -196,7 +194,8 @@ TEST_CASE("INAV fault 3: noise pulls the notches away from a clear vibration") {
     gyro::Filters<> pre;
     pre.init(ours(kSetups[1]));
     gyro::SteadyNotches<> steady;
-    steady.init({kLoop, 50, 600, 2});
+    const auto chosen = gyro::with_steady_notch({});
+    steady.init({kLoop, float(chosen.notch_min_hz), gyro::kSteadyMaxHz, chosen.notch_q / 100.0f});
     std::mt19937 rng(3);
     std::normal_distribution<float> noise(0, 1);
     double inav_sum = 0, steady_sum = 0;
@@ -263,7 +262,7 @@ TEST_CASE("Kalman filter, with and without") {
         gyro::Filters<> f[4];
         for (int k = 0; k < 4; ++k) {
             auto s = ours(kSetups[0]);
-            if (k < 3) { s.method = gyro::NotchMethod::Betaflight; s.notch_q = 200; }
+            if (k < 3) s = gyro::with_steady_notch(s);
             s.kalman_q = k == 0 ? 0 : k == 2 ? 300 : 100;
             f[k].init(s);
         }
@@ -296,10 +295,10 @@ TEST_CASE("Kalman filter, with and without") {
 // ---- Betaflight's method ----
 struct BetaflightSine { static void sincos(float x, float& s, float& c) { betaflight_sincos(x, &s, &c, 0); } };
 // Largest difference, and the part of the samples that differ by more than 0.5 deg/s
-template <class Sine> std::pair<float, double> against_betaflight(const std::vector<Sample>& in, uint32_t loop, int min_hz, int q) {
-    betaflight_init(loop, uint16_t(min_hz), uint16_t(q));
+template <class Sine> std::pair<float, double> against_betaflight(const std::vector<Sample>& in, uint32_t loop, int min_hz, int max_hz, int q) {
+    betaflight_init(loop, uint16_t(min_hz), uint16_t(max_hz), uint16_t(q));
     gyro::SteadyNotches<Sine> f;
-    f.init({loop, float(min_hz), 600, q / 100.0f});
+    f.init({loop, float(min_hz), float(max_hz), q / 100.0f});
     float worst = 0;
     int far = 0;
     for (const auto& sample : in) {
@@ -315,10 +314,10 @@ template <class Sine> std::pair<float, double> against_betaflight(const std::vec
 }
 TEST_CASE("same as Betaflight") {
     const auto in = flight(20);
-    for (auto [loop, min_hz, q] : {std::tuple{500u, 100, 300}, {500u, 50, 200}, {250u, 50, 200}, {125u, 100, 300}, {125u, 50, 120}}) {
-        DYNAMIC_SECTION(loop << " us, from " << min_hz << " Hz, Q " << q / 100.0) {
-            const auto same = against_betaflight<BetaflightSine>(in, loop, min_hz, q);
-            const auto exact = against_betaflight<gyro::ExactSine>(in, loop, min_hz, q);
+    for (auto [loop, min_hz, max_hz, q] : {std::tuple{500u, 100, 600, 300}, {500u, 30, 500, 260}, {500u, 50, 600, 200}, {250u, 50, 600, 200}, {125u, 100, 600, 300}, {125u, 50, 600, 120}}) {
+        DYNAMIC_SECTION(loop << " us, " << min_hz << " to " << max_hz << " Hz, Q " << q / 100.0) {
+            const auto same = against_betaflight<BetaflightSine>(in, loop, min_hz, max_hz, q);
+            const auto exact = against_betaflight<gyro::ExactSine>(in, loop, min_hz, max_hz, q);
             WARN("with Betaflight's sine " << same.first << " deg/s; with the exact sine " << exact.first << " deg/s, " << 100 * exact.second << " % of samples over 0.5");
             CHECK(same.first == 0.0f);
             CHECK(exact.first < 15);                          // what flies: a weak peak taken once and not the other time
@@ -331,16 +330,15 @@ TEST_CASE("the chosen filters are better than INAV's in every case") {
     struct Case { const char* name; double hz[3], amp[3], noise, sweep; };
     const Case cases[] = {{"one at 160 Hz", {160, 0, 0}, {30, 0, 0}, 1, 0}, {"one, weak", {160, 0, 0}, {5, 0, 0}, 1, 0}, {"three", {130, 210, 290}, {25, 15, 8}, 1, 0},
         {"three, noisy", {130, 210, 290}, {25, 15, 8}, 3, 0}, {"three, moving", {130, 210, 290}, {25, 15, 8}, 1, 40}, {"moving, noisy", {130, 210, 290}, {25, 15, 8}, 3, 40},
-        {"slow propellers", {80, 160, 240}, {25, 15, 8}, 1, 15}, {"only noise", {0, 0, 0}, {0, 0, 0}, 3, 0}, {"no vibration", {0, 0, 0}, {0, 0, 0}, 0, 0}};
+        {"slow propellers", {80, 160, 240}, {25, 15, 8}, 1, 15}, {"low, 45 Hz", {45, 0, 0}, {30, 0, 0}, 1, 0}, {"low, 55 Hz", {55, 0, 0}, {30, 0, 0}, 1, 0}, {"low, 65 Hz", {65, 0, 0}, {30, 0, 0}, 1, 0},
+        {"only noise", {0, 0, 0}, {0, 0, 0}, 3, 0}, {"no vibration", {0, 0, 0}, {0, 0, 0}, 0, 0}};
     std::string table = "\nerror, deg/s rms    no notch     INAV  Betaflight's defaults   chosen\n";
     for (const auto& c : cases) {
         const Setup s = kSetups[0], off = kSetups[1];
-        auto chosen_settings = ours(s);
-        chosen_settings.method = gyro::NotchMethod::Betaflight;
-        chosen_settings.notch_q = 200;
+        const auto chosen_settings = gyro::with_steady_notch(ours(s));
         gyro::Filters<> none, like_inav, before_bf, chosen;
         none.init(ours(off)); before_bf.init(ours(off)); like_inav.init(ours(s)); chosen.init(chosen_settings);
-        betaflight_init(kLoop, 100, 300);
+        betaflight_init(kLoop, 100, 600, 300);
         std::mt19937 rng(5);
         std::normal_distribution<float> noise(0, 1);
         double e[4]{}, p[3]{};

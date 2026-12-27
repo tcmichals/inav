@@ -3,6 +3,7 @@
 // AbstractX in the place of INAV's scheduler ([SPEC-FLIGHT-15] item 3): coroutines wait for a packet or a time and then
 // run INAV's own task functions. All of it runs on one thread, so no two INAV functions ever overlap.
 #include "abx_scheduler.hpp"
+#include "board_link.hpp"
 #include "gps_check.hpp"
 #include "output.hpp"
 #include "profile.hpp"
@@ -19,6 +20,7 @@ bool sim_spawn_scenario();
 namespace {
 constexpr uint32_t kImuLostUs = 200'000;
 uint64_t g_last_imu_us = 0;
+uint64_t g_sample_ns = 0;    // the E902's time stamp of the newest IMU sample
 uint32_t g_imu_since_pid = 0;
 
 uint64_t g_imu_taken = 0;   // profiler: when the IMU packet now being worked on was taken
@@ -99,6 +101,7 @@ Task<void> packets() {
             const int16_t gyro[3] = {pkt::be16(p + 8), pkt::be16(p + 10), pkt::be16(p + 12)};
             if (!is_new(t)) { ++flight::g_count.imu_old; break; }
             flight::g_count.imu_missed += missed(t.wire.timestamp_ns);
+            g_sample_ns = t.wire.timestamp_ns;
             g_imu_taken = profile::on() ? profile::now() : 0;
             port_imu(gyro, acc);
             port_imu_axis_dead(dead_axis(p + 2));
@@ -124,11 +127,14 @@ Task<void> packets() {
             break;
         }
         case pkt::kGps: {
+            if (!pkt::gps_layout_ok(t)) { ++flight::g_count.unknown; break; }   // an E902 program of another version
             port_gps_t g = pkt::parse_gps(t);
             port_status_t s;
             port_status(&s);
-            gps_check(g, port_micros(), s.armed);
-            flight::g_count.gps_false = gps_check.jumps + gps_check.false_speeds;
+            const bool old = s.armed && gps_check.stands_still(g, port_micros());   // on the ground a receiver may hold its position
+            if (!old) gps_check(g, port_micros(), s.armed);
+            flight::g_count.gps_false = gps_check.jumps + gps_check.false_speeds + gps_check.repeated;
+            if (old) break;                                        // INAV notices that the GPS is gone
             port_gps(&g);
             ++flight::g_count.gps;
             run(PORT_TASK_GPS);
@@ -200,6 +206,7 @@ void start() {
     ok = ok && abstractx::spawn(inav_tasks(), "inav_tasks");
     profile::started();
     if (ok && sim_enabled()) ok = sim_spawn_scenario();
+    if (ok && !sim_enabled()) board_link::start_or_exit();
     if (!ok) { std::fprintf(stderr, "AbstractX: could not start the INAV tasks\n"); std::exit(1); }
     if (!sim_enabled() && !output::never_waits()) { std::fprintf(stderr, "no second process for the output: a slow terminal could hold up the flight\n"); std::exit(1); }
     // Last, so that the other threads keep all cores. Not in the simulator: it never sleeps and would take a core from the PC.
@@ -223,6 +230,7 @@ extern "C" void abx_run_once(void) {
 
 extern "C" void abx_motors(const uint16_t* dshot, int count) {
     pkt::Tlp64 t = pkt::make(pkt::kMotors);
+    t.wire.timestamp_ns = g_sample_ns;                             // the E902 refuses a command from an old sample ([SPEC-IR-34])
     for (int i = 0; i < count; ++i) {
         pkt::put<uint16_t>(t, static_cast<size_t>(2 * i), dshot[i]);
         flight::g_command_low = std::min<int>(flight::g_command_low, dshot[i]);

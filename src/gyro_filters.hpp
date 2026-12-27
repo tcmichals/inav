@@ -41,6 +41,16 @@ struct Settings {
     uint16_t kalman_q = 0;           // 0: off; INAV's default is 100
 };
 
+// The notches we fly with (docs/GYRO_FILTERS.md). The upper limit sets how fine the spectrum is: 13.9 Hz for each step
+// at 2 kHz. A peak needs a neighbour on both sides, so the lowest vibration that is found lies two steps above the lower limit's.
+inline constexpr float kSteadyMaxHz = 500;
+inline Settings with_steady_notch(Settings s) {
+    s.method = NotchMethod::Betaflight;
+    s.notch_min_hz = 30;
+    s.notch_q = 260;
+    return s;
+}
+
 class LowPass {                      // first order
 public:
     void init(float cutoff_hz, float dt) { *this = {}; dt_ = dt; set_cutoff(cutoff_hz); }
@@ -274,7 +284,7 @@ public:
         s_.notch = s.notch && s.method == NotchMethod::Inav;
         s_.second_notch = s_.notch && s.second_notch;
         steady_on_ = s.notch && s.method == NotchMethod::Betaflight;
-        if (steady_on_) steady_.init({s.looptime_us, float(s.notch_min_hz), 600, s.notch_q / 100.0f});
+        if (steady_on_) steady_.init({s.looptime_us, float(s.notch_min_hz), kSteadyMaxHz, s.notch_q / 100.0f});
         if (s_.notch) finder_.init(s.notch_min_hz, s.looptime_us, s.fine_peaks);
     }
     void set_wanted_rate(int axis, float rate) { axes_[size_t(axis)].kalman.wanted(rate); }

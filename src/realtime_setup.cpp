@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sched.h>
 #include <unistd.h>
 
 namespace {
@@ -29,6 +30,16 @@ uint64_t realtime::other_cores() {
     if (!w.set || n < 2) return 0;
     const uint64_t all = n >= 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
     return all & ~(uint64_t{1} << w.core);
+}
+
+void realtime::stop() {
+    if (!wanted().set) return;
+    const sched_param ordinary{};
+    (void)sched_setscheduler(0, SCHED_OTHER, &ordinary);
+    cpu_set_t all;
+    CPU_ZERO(&all);
+    for (int i = 0; i < 64; ++i) CPU_SET(i, &all);
+    (void)sched_setaffinity(0, sizeof all, &all);
 }
 
 void realtime::start_or_exit() {

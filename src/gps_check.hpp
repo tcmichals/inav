@@ -10,7 +10,16 @@
 
 class GpsCheck {
 public:
-    uint32_t jumps = 0, false_speeds = 0;
+    uint32_t jumps = 0, false_speeds = 0, repeated = 0;
+    // A receiver that sends its last solution again and again measures nothing: noise alone changes a working one every time.
+    bool stands_still(const port_gps_t& g, uint64_t now_us) {
+        const bool same = g.fix >= 3 && g.lat_1e7 == seen_.lat_1e7 && g.lon_1e7 == seen_.lon_1e7 && g.alt_cm == seen_.alt_cm &&
+                          g.vel_ned_cms[0] == seen_.vel_ned_cms[0] && g.vel_ned_cms[1] == seen_.vel_ned_cms[1] && g.vel_ned_cms[2] == seen_.vel_ned_cms[2];
+        if (!same) { seen_ = g; seen_us_ = now_us; return false; }
+        if (now_us - seen_us_ < kStandsStillUs) return false;
+        ++repeated;
+        return true;
+    }
     // Changes g if it is false. Only while armed: before, INAV shall see what the GPS says.
     void operator()(port_gps_t& g, uint64_t now_us, bool armed) {
         if (g.fix < 3) return;                                       // no height; INAV knows what to do without a fix
@@ -46,6 +55,7 @@ public:
     }
 private:
     using Three = std::array<double, 3>;
+    static constexpr uint64_t kStandsStillUs = 1'000'000;
     static constexpr double kRadius = 2.5, kAccel = 10.0;            // m, m/s^2
     static constexpr double kFollow = 3.0;                           // s. Position may creep away from speed by 2.5 m in this time
     static constexpr double kPerUnit = 0.0111319;                    // m per 1e-7 degree
@@ -61,5 +71,6 @@ private:
     uint64_t last_us_ = 0;
     double lat0_ = 0, lon0_ = 0, narrow_ = 1, since_speed_ = 0;
     Three expected_{}, shift_{}, speed_{};
-    port_gps_t good_{};
+    port_gps_t good_{}, seen_{};
+    uint64_t seen_us_ = 0;
 };

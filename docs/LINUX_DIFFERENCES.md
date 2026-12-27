@@ -28,7 +28,7 @@ States: **same** = no difference in what it does. **ours** = our code takes the 
 | `drivers/io.h` | 1 | pins | not used |
 | `drivers/pwm_mapping.c` | 1 | which timer drives which motor | ours: motor packet |
 | `drivers/pwm_output.c` | 1 | motor and servo signals | ours: motor packet |
-| `drivers/serial_tcp.c` | 1 | serial ports are network ports without a password | ours: only this computer reaches them [SPEC-IR-28] |
+| `drivers/serial_tcp.c` | 1 | serial ports are network ports without a password | ours, the whole file [SPEC-IR-28] [SPEC-IR-36] |
 | `drivers/stack_check.c` | 1 | no check of the stack's size; Linux ends a program whose stack is full | same |
 | `drivers/timer.h` | 2 | timers | not used |
 | `drivers/timer_def.h` | 1 | timers | not used |

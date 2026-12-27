@@ -51,13 +51,13 @@ microcontroller does not do this. On the Cubie A7Z:
 | :--- | :--- | :--- |
 | Linux reads the IMU itself and is late | the E902 reads it on the chip's own signal and sends the packet | at 7 loaded cores 57 us typical, 90 us worst; a plain Linux SPI read took 103 us, 322 us worst (2026-12-23) |
 | Waking through the kernel (RPMsg) is late | a buffer in shared memory | 0.25 ms at most, against 3.1 ms, 7 cores loaded |
-| Other work on the same core | the flight thread gets its own core | done for the earlier program; to do for this one |
+| Other work on the same core | the flight thread gets its own core | done ([SPEC-IR-17]), not measured on the board |
 | Kernel interrupts on that core | moved to another core at start | cause of 2 ms delays with RPMsg; to do |
-| Writing logs or settings to disk | another thread on another core writes; the flight thread only queues a block ([SPEC-FLIGHT-20]) | to do; the trace file is still written on the flight thread |
+| Writing logs or settings to disk | another thread on another core writes; the flight thread only queues a block ([SPEC-FLIGHT-20]) | done ([SPEC-IR-16], [SPEC-IR-26]) |
 | The flight thread is held up and packets pile up | all go into the gyro average, then one control step ([SPEC-IR-11]) | flights with pauses of 2 to 15 ms |
 | The network does not take a message | the message is lost, nobody waits ([SPEC-IR-12]) | tested on the PC with a silent and a vanishing client |
-| INAV saves its settings | only while disarmed; it still holds the flight thread | to do: another thread |
-| INAV's blackbox writes a file | on the flight thread (`blackbox_io.c`) | to do, before the first flight with a log |
+| INAV saves its settings | another thread writes the file ([SPEC-IR-26]) | done |
+| INAV's blackbox writes a file | its bytes go into the recording, which another thread writes ([SPEC-IR-23]) | done |
 | Linux stops completely | the FPGA stops the motors 20 ms after the last command | rule; to be tested on the board with this program |
 | Nobody sees a delay | every INAV task and IMU to motor command are in the profiler | works on the PC |
 

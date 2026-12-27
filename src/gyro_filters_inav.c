@@ -27,7 +27,7 @@ bool __wrap_gyroInit(void)
         /* INAV's Linux build has no settings for these. INAV: its defaults for real boards. Betaflight: docs/GYRO_FILTERS.md */
         .notch = notch != 0 && gyro_filters_mode() != GYRO_FILTERS_CHECK,
         .betaflight_notch = notch == 2,
-        .notch_q = notch == 2 ? 200 : 120,
+        .notch_q = 120,
         .notch_min_hz = 50,
     };
     if (gyro.initialized) gyro_filters_init(&s);

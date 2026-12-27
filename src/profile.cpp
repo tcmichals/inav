@@ -2,6 +2,7 @@
 // @impl [SPEC-IR-05] [SPEC-IR-18] [SPEC-IR-23] docs/SPECIFICATION.md
 #include "profile.hpp"
 #include "abx_scheduler.hpp"
+#include "board_link.hpp"
 #include "realtime_setup.hpp"
 #include "abstractx/hal/platform.hpp"
 #include "inav_port.h"
@@ -11,6 +12,8 @@
 #include <ctime>
 #include <iterator>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 
 extern "C" int __real_clock_gettime(clockid_t, timespec*);   // the real clock, also in the simulator
 
@@ -29,9 +32,10 @@ void abstractx::hal::platform_event_buffers(EventBuffers& out) noexcept { out = 
 // The packet counters in the regular status report ([SPEC-IR-18]): events = packets taken, errors = packets lost or refused.
 void abstractx::hal::platform_runtime_stats(stats::PlatformStats& out) noexcept {
     const auto& c = flight::g_count;
-    const uint32_t refused = c.imu_old + c.unknown + c.gps_false + c.battery_bad;
+    const auto link = board_link::counters();
+    const uint32_t refused = c.imu_old + c.unknown + c.gps_false + c.battery_bad + link.lost;
     const stats::DriverStats all[] = {{"IMU", 1, c.imu, 0, c.imu_missed}, {"COMPASS", 2, c.mag, 0, 0}, {"GPS", 3, c.gps, 0, 0},
-                                      {"RC", 4, c.rc, 0, 0}, {"MOTORS", 5, c.motor_packets, 0, 0}, {"REFUSED", 6, refused, 0, refused}};
+                                      {"RC", 4, c.rc, 0, 0}, {"MOTORS", 5, c.motor_packets, 0, link.motors_not_sent}, {"REFUSED", 6, refused, 0, refused}};
     static_assert(std::size(all) <= stats::kMaxDrivers);
     for (const auto& d : all) out.drivers[out.n_drivers++] = d;
 }
@@ -46,12 +50,29 @@ extern "C" void abx_blackbox(uint16_t log, uint32_t offset, const uint8_t* data,
     }, abstractx::hal::get_timer_driver().get_time_us());
 }
 
+// The recording of the flight before stays, as <name>.1, <name>.2 and so on: a restart must not erase what happened ([SPEC-IR-23]).
+static void keep_older(const std::string& name) {
+    struct stat s{};
+    if (stat(name.c_str(), &s) == 0 && S_ISREG(s.st_mode) && s.st_size > 0) {
+        int n = 1;
+        while (access((name + "." + std::to_string(n)).c_str(), F_OK) == 0) ++n;
+        const std::string old = name + "." + std::to_string(n);
+        if (std::rename(name.c_str(), old.c_str()) != 0) { std::perror("INAV_TRACE: the older recording can not be kept"); std::exit(1); }
+        (void)std::rename((name + ".names").c_str(), (old + ".names").c_str());
+        std::fprintf(stderr, "the older recording is now %s\n", old.c_str());
+    }
+    std::FILE* f = std::fopen(name.c_str(), "ab");
+    if (f == nullptr) { std::perror("INAV_TRACE: no recording possible"); std::exit(1); }
+    std::fclose(f);
+}
+
 abstractx::Config profile::config() {
     abstractx::Config c;
     const char* to = std::getenv("INAV_TRACE");
     c.trace.timeline = to != nullptr;
     if (to == nullptr) { c.trace.status_period_ms = 0; return c; }
     const bool udp = std::strncmp(to, "udp:", 4) == 0;
+    if (!udp) keep_older(to);
     c.trace.sink_type = udp ? abstractx::TraceSinkType::Udp : abstractx::TraceSinkType::File;
     c.trace.sink_target = udp ? to + 4 : to;
     c.trace.writer_thread = true;                             // [SPEC-IR-16]
@@ -68,4 +89,5 @@ void profile::started() {
         std::fclose(f);
     }
 }
+extern "C" void abx_before_restart(void) { (void)profile::finish(); realtime::stop(); }
 bool profile::finish() { port_blackbox_finish(); return abstractx::trace_finish(2'000); }

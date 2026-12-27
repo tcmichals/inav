@@ -33,9 +33,9 @@ int gyro_notch_choice() {
     std::exit(2);
 }
 void gyro_filters_init(const gyro_filter_settings_t* s) {
-    filters.init({.looptime_us = s->looptime_us, .main_lpf_hz = s->main_lpf_hz, .lulu_samples = s->lulu_samples, .notch = s->notch,
-                  .second_notch = s->second_notch, .notch_q = s->notch_q, .second_notch_q = s->second_notch_q, .notch_min_hz = s->notch_min_hz,
-                  .method = s->betaflight_notch ? gyro::NotchMethod::Betaflight : gyro::NotchMethod::Inav});
+    const gyro::Settings inav{.looptime_us = s->looptime_us, .main_lpf_hz = s->main_lpf_hz, .lulu_samples = s->lulu_samples, .notch = s->notch,
+                              .second_notch = s->second_notch, .notch_q = s->notch_q, .second_notch_q = s->second_notch_q, .notch_min_hz = s->notch_min_hz};
+    filters.init(s->betaflight_notch ? gyro::with_steady_notch(inav) : inav);
 }
 void gyro_filters_cutoff(float hz) { filters.set_main_cutoff(hz); }
 void gyro_filters_run(float rate[3]) { filters.run(std::span<float, 3>(rate, 3)); }

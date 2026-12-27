@@ -44,3 +44,16 @@
 * **product-bug** (INAV, 7): full throttle after a broken battery wire with `THR_VBAT_COMP`. Guarded [SPEC-IR-31].
 * **false-pass**: `battery_comp` first passed without testing anything, because INAV reads the option only at the start. Noticed because its numbers were the same as without the option. It now checks that the option is on, and was seen to fail without the guard.
 * **product-bug** (INAV, 8): the flight without a battery converter first failed at the end, still armed on the ground. The battery was not the reason: the same flight with it did the same. INAV does not notice the landing after a calm flight [SPEC-IR-33].
+
+## 2026-12-27: The E902's program for motors and RC; two second looks
+* **Decision** (owner): AbstractX is changed when that makes the software better; code is reviewed and simplified all the time.
+* **Measured**: the sensor program filled 123 of the E902's 128 KB. 8 KB of it was a floating point library, only for GPS speed and course. The packet now has speed north and east in whole numbers. With the motor and RC part the program fits, about 6 KB are free.
+* **product-bug** (INAV's behaviour, not guarded by us): one ground station message in flight brought the aircraft down. We had refused the one message we knew. Now a list says what is allowed, everything else is refused [SPEC-IR-12]. Checked with 37,968 messages of every number in flight.
+* **product-bug** (INAV): a lock for every received byte, shared with the flight thread. File replaced [SPEC-IR-36].
+* **product-bug** (ours): a restart erased the recording; INAV's X-Plane client was in the aircraft's program; two programs could run at once.
+* **product-bug** (INAV's default): arms without a GPS fix while the yaw stick is held right. Set to refuse [SPEC-IR-22].
+* **product-bug** (ours): a GPS that repeats its last solution was believed [SPEC-IR-29].
+* **test-bug**: `ground_simulator_message` read a reply only once, but it can come in two pieces; it failed about one time in three. `aircraft_program` looked only for our own simulator.
+* **Decision** (owner): during a failsafe INAV ignores the arm switch until a stick is moved; that stays. The pilot moves a stick, then switches off [SPEC-IR-21].
+* **product-bug** (ours): our notches were blind below 70 Hz, although the specification said 50; the aircraft climbed away. Found by the second look, because the reviewer tried frequencies that our tests did not [SPEC-IR-09]. Fixed with finer steps in the spectrum.
+* **Open**: a dead accelerometer z axis makes it climb.

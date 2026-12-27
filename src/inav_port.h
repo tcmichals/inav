@@ -65,7 +65,9 @@ enum { ABX_SETTINGS_MAX = 32768 };
 int  abx_settings_load(const char *path, uint8_t *data, int size);   /* once. Bytes read; 0 = no file; -1 = can not be used */
 void abx_settings_set_aside(void);                    /* keeps an unusable file under another name */
 void abx_settings_save(const uint8_t *data, int size);   /* never waits */
+
 bool abx_settings_finish(void);                       /* before the program ends: waits; false = not saved */
+void abx_before_restart(void);                        /* the recording is written out, the thread is an ordinary one again */
 
 /* ---- simulated clock ---- */
 bool sim_enabled(void);
@@ -80,6 +82,7 @@ bool port_sim_throttle_compensated(void);
 void port_sim_prepared(bool compass, bool accelerometer, int failsafe_throttle);
 void port_sim_bad_settings(void);
 bool port_sim_message(int what, const uint8_t *data, int size);
+uint32_t port_sim_settings_sum(void);
 #ifdef __cplusplus
 }
 #endif

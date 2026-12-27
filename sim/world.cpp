@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world.hpp"
 #include "abx_scheduler.hpp"
+#include "board.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -37,7 +38,8 @@ void turn(std::array<double, 9>& R, Vec w, double dt) {
 int16_t s16(double v) { return static_cast<int16_t>(std::lround(std::clamp(v, -32767.0, 32767.0))); }
 void send(pkt::Tlp64 t) {
     if (g_world.alter) g_world.alter(t);
-    (void)flight::g_rx.try_push(t);
+    if (!board::on()) (void)flight::g_rx.try_push(t);
+    else if (t.wire.tag != pkt::kRc) board::from_sensor(t);        // the board reads the sticks from the FPGA
 }
 }  // namespace
 
@@ -124,19 +126,20 @@ void World::send_due_packets(uint64_t now) {
     if (gps_on && now % kGpsUs == 0) {
         pkt::Tlp64 t = pkt::make(pkt::kGps);
         const double n = vel.x + noise(0.05), e = -vel.y + noise(0.05);
-        double course = std::atan2(e, n) * 180 / M_PI;
-        if (course < 0) course += 360;
+        pkt::put<uint32_t>(t, 0, pkt::kGpsLayout);
         pkt::put<int32_t>(t, 4, int32_t(std::lround((kLat + pos.x / kEarthRadius * 180 / M_PI) * 1e7)));
         pkt::put<int32_t>(t, 8, int32_t(std::lround((kLon - pos.y / (kEarthRadius * std::cos(kLat * M_PI / 180)) * 180 / M_PI) * 1e7)));
         pkt::put<int32_t>(t, 12, int32_t(std::lround((kAlt + pos.z + noise(0.15)) * 1000)));
-        pkt::put<int32_t>(t, 16, int32_t(std::lround(std::hypot(n, e) * 1000)));
-        pkt::put<int32_t>(t, 20, int32_t(std::lround(course * 1e5)));
+        pkt::put<int32_t>(t, 16, int32_t(std::lround(n * 1000)));
+        pkt::put<int32_t>(t, 20, int32_t(std::lround(e * 1000)));
         t.wire.payload[24] = 14;
-        t.wire.payload[25] = 3;
+        t.wire.payload[25] = static_cast<uint8_t>(gps_fix);
         pkt::put<uint16_t>(t, 26, 80);
         pkt::put<int32_t>(t, 28, int32_t(std::lround((-vel.z + noise(0.05)) * 1000)));
         pkt::put<uint16_t>(t, 32, 90);
         pkt::put<uint16_t>(t, 34, 140);
+        if (gps_repeat) t = last_gps;
+        last_gps = t;
         send(t);
     }
     if (battery_on && now % kBatteryUs == 0) {                 // what the power board gives: 1/21 of the voltage, 7.5 mV per ampere
@@ -180,6 +183,7 @@ extern "C" void sim_sleep_us(uint64_t us) {
         sim::g_world.step(kStepUs * 1e-6, tick);
         if (g_running) {
             sim::g_world.send_due_packets(tick);
+            if (sim::board::on()) sim::board::turn(tick);
             if (abstractx::Dispatcher::has_pending_resumes()) return;
         }
     }
@@ -193,5 +197,6 @@ void sim_stall_us(uint64_t us) {
         g_now = tick;
         sim::g_world.step(kStepUs * 1e-6, tick);
         sim::g_world.send_due_packets(tick);
+        if (sim::board::on()) sim::board::turn(tick);
     }
 }

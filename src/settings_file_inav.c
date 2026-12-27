@@ -49,5 +49,6 @@ void __real_systemReset(void);
 void __wrap_systemReset(void)
 {
     (void)abx_settings_finish();                          /* the program starts again and reads the file */
+    abx_before_restart();
     __real_systemReset();
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] [SPEC-IR-29] [SPEC-IR-31] [SPEC-IR-32] [SPEC-IR-33] docs/SPECIFICATION.md
+// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] [SPEC-IR-29] [SPEC-IR-31] [SPEC-IR-32] [SPEC-IR-33] [SPEC-IR-34] [SPEC-IR-35] docs/SPECIFICATION.md
 // Flights with a pass or fail result. INAV_SIM names the scenario. Expected values come from the movement of the aircraft.
 #include "profile.hpp"
 #include "abx_scheduler.hpp"
 #include "world.hpp"
+#include "board.hpp"
 #include <algorithm>
 #include <cstdio>
 #include "gyro_filters.h"
@@ -321,6 +322,28 @@ Task<void> bad_messages() {
         check(st().armed && !g_world.on_ground && g_world.pos.z > 5, "still flying 5 s later, height m", g_world.pos.z);
     }
     check(!port_sim_message(kPassthrough, serial, 2), "passthrough in flight: refused", 0);
+    // Every message number INAV has or could have, with contents of several sizes: nothing may change
+    const uint32_t before = port_sim_settings_sum();
+    const auto from = g_world.pos;
+    double away = 0;
+    uint32_t sent = 0, obeyed = 0;
+    const struct { int first, last; } ranges[] = {{0, 255}, {0x1000, 0x10FF}, {0x1F00, 0x1FFF}, {0x2000, 0x23FF}, {0x3000, 0x300F}};
+    for (int round = 0; round < 3; ++round) for (const auto& r : ranges) for (int what = r.first; what <= r.last; ++what) {
+        for (const int size : {0, 1, 2, 5, 9, 24, 60}) {
+            uint8_t data[60];
+            for (auto& b : data) { (void)g_world.noise(1); b = round == 0 ? uint8_t{0} : static_cast<uint8_t>(g_world.rng >> 20); }
+            obeyed += port_sim_message(what, data, size);
+            ++sent;
+        }
+        co_await wait(0.004);
+        away = std::max(away, std::hypot(g_world.pos.x - from.x, g_world.pos.y - from.y, g_world.pos.z - from.z));
+    }
+    check(sent > 30000 && obeyed > 500, "messages of every number sent in flight", sent);
+    check(port_sim_settings_sum() == before, "  no setting changed; questions answered", obeyed);
+    check(st().armed && !st().failsafe && !st().rth && away < 1.5, "  it stayed where it was, m", away);
+    g_world.rc[4] = 1000; co_await wait(1);
+    const uint8_t arm_switch[] = {0, 0, 0, 0, 1};
+    check(!st().armed && port_sim_message(35, arm_switch, 5) && port_sim_settings_sum() != before, "disarmed, a setting can be changed", port_sim_settings_sum() != before);
 }
 struct Seen { double seconds = 0, tilt = 0, away = 0, height_change = 0; };
 Task<Seen> watch(double seconds) {           // until the time is over, or the flight is
@@ -344,7 +367,9 @@ void check_holds(const Seen& s, double seconds, double tilt, double away, double
 template <uint8_t kTag, int kEvery> void damage(pkt::Tlp64& t) {
     static int n = 0;
     if (t.wire.tag != kTag || ++n % kEvery != 0) return;
+    const uint32_t layout = pkt::get<uint32_t>(t, 0);
     for (auto& b : t.wire.payload) { (void)g_world.noise(1); b = static_cast<uint8_t>(g_world.rng >> 20); }
+    if (kTag == pkt::kGps) pkt::put(t, 0, layout);         // the values are the test, not the mark
 }
 Task<void> damaged_packets() {
     co_await climb_and_hold(12);
@@ -435,7 +460,12 @@ Task<void> other_aircraft() {
     if (g_name == "frame_slow_motors") w.lag_factor = 2;
     if (g_name == "frame_more_inertia") w.inertia_factor = 2;
     if (g_name == "frame_less_inertia") w.inertia_factor = 0.5;
-    if (g_name == "vibration") { w.shake_hz = 180; w.shake_gyro = 100; w.shake_acc = 2; }
+    if (g_name.starts_with("vibration")) {
+        w.shake_hz = g_name == "vibration_40" ? 40 : g_name == "vibration_60" ? 60 : 180;
+        w.shake_gyro = 100; w.shake_acc = 2;
+        if (const char* e = std::getenv("INAV_SIM_SHAKE"))   // "Hz deg/s g": to look for the limits
+            check(std::sscanf(e, "%lf %lf %lf", &w.shake_hz, &w.shake_gyro, &w.shake_acc) == 3, "INAV_SIM_SHAKE: vibration, Hz", w.shake_hz);
+    }
     co_await climb_and_hold(12);
     if (g_name == "gusts") { w.wind = {-3, 4, 0}; w.gust = 2.5; }
     co_await wait(20);                       // INAV learns the throttle for hovering
@@ -566,6 +596,86 @@ Task<void> rc_repeated() {
     co_await land_at_home("home after that");
 }
 
+// RC is lost and comes back with the arm switch off. INAV ignores the switch until a stick is moved; the owner keeps that ([SPEC-IR-21]).
+Task<void> switch_in_failsafe() {
+    for (const bool landed : {false, true}) {
+        std::printf(landed ? "  after a landing by failsafe that INAV did not notice\n" : "  in the air\n");
+        co_await climb_and_hold(8);
+        g_world.rc_on = false; co_await wait(3);
+        check(st().failsafe && st().armed, "RC lost: failsafe", st().failsafe);
+        double t = 0;
+        while (landed && t < 60 && !g_world.on_ground) { co_await wait(0.5); t += 0.5; }
+        g_world.rc[4] = 1000; sticks(1500, 1500, 1500, 1500);
+        g_world.rc_on = true; co_await wait(5);
+        check(st().armed && g_world.command[0] != 0, "RC back, switch off, sticks centred: motors stay on, command", g_world.command[0]);
+        sticks(1600, 1500, 1000, 1500); co_await wait(1);
+        check(!st().armed && g_world.command[0] == 0, "a stick moved: the switch stops them within 1 s", g_world.command[0]);
+        if (landed) co_return;
+        while (!g_world.on_ground) co_await wait(0.1);
+        mode(1000); sticks(1500, 1500, 1000, 1500); co_await wait(8);
+    }
+}
+// The GPS goes on sending, but always the same solution, in wind.
+Task<void> gps_repeats() {
+    co_await climb_and_hold(12);
+    g_world.wind = {0, -3, 0};
+    co_await wait(5);
+    const auto from = g_world.pos;
+    g_world.gps_repeat = true;
+    co_await wait(5);
+    show("5 s of the same solution");
+    check(!st().gps_fix, "INAV takes the GPS as lost", st().gps_fix);
+    check(flight::g_count.gps_false > 10, "counted as false, times", flight::g_count.gps_false);
+    g_world.gps_repeat = false;
+    co_await wait(15);
+    check(st().gps_fix && st().armed, "measured again: used again", st().gps_fix);
+    check(std::hypot(g_world.pos.x - from.x, g_world.pos.y - from.y) < 40, "way in these 20 s, m", std::hypot(g_world.pos.x - from.x, g_world.pos.y - from.y));
+}
+// The GPS talks but has no fix, and the pilot holds the yaw stick right, with which INAV's own default arms.
+Task<void> no_fix() {
+    g_world.gps_fix = 0;
+    co_await wait(12);
+    for (const int yaw : {1500, 2000}) {
+        sticks(1500, 1500, 1000, yaw); co_await wait(1);
+        g_world.rc[4] = 2000; co_await wait(1);
+        check(!st().armed && g_world.command[0] == 0, "no GPS fix: does not arm, yaw stick at", yaw);
+        g_world.rc[4] = 1000; co_await wait(0.5);
+    }
+    g_world.gps_fix = 3; sticks(1500, 1500, 1000, 1500); co_await wait(5);
+    g_world.rc[4] = 2000; co_await wait(1);
+    check(st().armed, "with a fix it arms", st().armed);
+}
+
+// The E902 or the FPGA starts again in the air. The motors stop and must come back by themselves.
+Task<void> board_restarts() {
+    check(sim::board::on(), "this flight needs INAV_SIM_BOARD", sim::board::on());
+    co_await climb_and_hold(15);
+    const double h = g_world.pos.z;
+    const struct { const char* what; void (*fault)(uint64_t); double off_s; } faults[] = {
+        {"the FPGA starts again", sim::board::restart_fpga, 0.05}, {"the E902 starts again", sim::board::restart_e902, 0.05}};
+    for (const auto& f : faults) {
+        std::printf("  %s, gone for %.0f ms\n", f.what, f.off_s * 1000);
+        const uint32_t enabled = sim::board::enabled();
+        f.fault(static_cast<uint64_t>(f.off_s * 1e6));
+        double lowest = h, tilt = 0;
+        bool stopped = false;
+        for (int i = 0; i < 1000; ++i) {
+            co_await wait(0.005);
+            stopped = stopped || g_world.command[0] == 0;
+            lowest = std::min(lowest, g_world.pos.z);
+            tilt = std::max({tilt, std::fabs(g_world.roll_deg()), std::fabs(g_world.pitch_deg())});
+        }
+        check(stopped, "  the motors stopped meanwhile", stopped);
+        check(st().armed && !st().failsafe, "  INAV flies on", st().armed);
+        check(h - lowest < 2, "  lost height, m", h - lowest);
+        check(tilt < 20, "  largest tilt, deg", tilt);
+        if (f.fault == sim::board::restart_fpga) check(sim::board::enabled() == enabled + 1, "  outputs switched on again, times", sim::board::enabled() - enabled);
+        co_await wait(3);
+        near("  height 8 s later, m", g_world.pos.z, h, 1);
+    }
+    check(board_link::counters().restarts == 1, "Linux saw one restart of the E902", board_link::counters().restarts);
+}
+
 Task<void> main_task() {
     sim_run_packets();
     std::printf("scenario %s\n", g_name.c_str());
@@ -574,15 +684,22 @@ Task<void> main_task() {
                                  {"switched_off", switched_off}, {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}, {"bad_messages", bad_messages},
                                  {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"gps_jump_rth", gps_jump_rth}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"angle_mode", angle_mode},
                                  {"frame_heavy", other_aircraft}, {"frame_light", other_aircraft}, {"frame_slow_motors", other_aircraft}, {"frame_more_inertia", other_aircraft},
-                                 {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"gusts", other_aircraft},
-                                 {"battery", battery}, {"no_battery", no_battery}, {"calm_landing", calm_landing}, {"battery_comp", battery}, {"rc_repeated", rc_repeated}};
+                                 {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"vibration_40", other_aircraft}, {"vibration_60", other_aircraft}, {"gusts", other_aircraft},
+                                 {"battery", battery}, {"no_battery", no_battery}, {"calm_landing", calm_landing}, {"battery_comp", battery}, {"rc_repeated", rc_repeated}, {"board_restarts", board_restarts}, {"gps_repeats", gps_repeats}, {"switch_in_failsafe", switch_in_failsafe}, {"no_fix", no_fix}};
     bool found = false;
     for (const auto& i : items) if (g_name == i.name) { found = true; co_await i.fn(); }
     if (!found) { std::printf("unknown scenario\n"); g_failed = 1; }
     if (!g_queue_overflows && flight::g_rx.rejected() != 0) check(false, "packets lost in the queue", flight::g_rx.rejected());
     const auto& c = flight::g_count;
-    if (g_world.alter == nullptr && g_name.find("damaged") == std::string::npos) check(c.gps_false == 0, "a good GPS is never called false, times", c.gps_false);
+    if (g_world.alter == nullptr && g_name.find("damaged") == std::string::npos && g_name != "gps_repeats") check(c.gps_false == 0, "a good GPS is never called false, times", c.gps_false);
     std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s, battery %u\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6, c.battery);
+    if (sim::board::on()) {
+        const auto l = board_link::counters();
+        const bool faults = g_name == "board_restarts";
+        check(l.taken > 1000 && l.motors_not_sent < (faults ? 200u : 1u), "through the board's memory: motor commands not sent", l.motors_not_sent);
+        if (!faults) check(l.lost == 0 && sim::board::old_commands() == 0, "  packets lost and commands too old", l.lost + sim::board::old_commands());
+        check(sim::board::worst_us() <= 1000, "  oldest IMU sample behind a motor command, us", sim::board::worst_us());
+    }
     std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");
     gyro_filters_report();
     if (!profile::finish()) std::printf("recording: not all of it could be written\n");
@@ -592,7 +709,7 @@ Task<void> main_task() {
 }
 }  // namespace
 
-bool sim_spawn_scenario() { return abstractx::spawn(main_task(), "scenario"); }
+bool sim_spawn_scenario() { return (!sim::board::on() || sim::board::start()) && abstractx::spawn(main_task(), "scenario"); }
 extern "C" void sim_settings_hook(void) { const char* t = std::getenv("INAV_SIM_FAILSAFE_THROTTLE");
     port_sim_settings(2 /* return home */, t ? std::atoi(t) : 1370);
     if (std::getenv("INAV_SIM_ALL_FILTERS")) port_sim_all_filters();

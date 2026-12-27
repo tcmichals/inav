@@ -17,7 +17,7 @@ import argparse, collections, difflib, functools, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PIN = {"inav": "940b9281bbefb06b85d442ac5b456c81ae8672c9", "betaflight": "f2dcc029b93038e3bb7db1f6add578cea8463cbb"}
-REPLACED = [("inav", "scheduler/scheduler.c"), ("inav", "target/SITL/config.c")]   # left out by cmake/inav_hook.cmake
+REPLACED = [("inav", "scheduler/scheduler.c"), ("inav", "target/SITL/config.c"), ("inav", "drivers/serial_tcp.c")]   # left out by cmake/inav_hook.cmake
 TAG = re.compile(r"@from (\w+) (\S+): ([^|]+)\| *(same|different|dropped|unchecked) \[(SPEC-[A-Z0-9-]+)\]: *(\S.*?)\s*(?:\*/)?$")
 KEYWORDS = {"if", "for", "while", "switch", "return", "sizeof", "defined"}
 
