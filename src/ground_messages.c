@@ -27,7 +27,7 @@ static bool onlyReads(uint16_t what)
     case MSP2_INAV_LOGIC_CONDITIONS_STATUS: case MSP2_INAV_LOGIC_CONDITIONS_CONFIGURED: case MSP2_INAV_GVAR_STATUS: case MSP2_INAV_PROGRAMMING_PID:
     case MSP2_INAV_PROGRAMMING_PID_STATUS: case MSP2_COMMON_MOTOR_MIXER: case MSP_MOTOR: case MSP_RC: case MSP_ATTITUDE: case MSP_ALTITUDE:
     case MSP2_INAV_FULL_LOCAL_POSE: case MSP_SONAR_ALTITUDE: case MSP2_INAV_OPTICAL_FLOW: case MSP_ANALOG: case MSP2_INAV_ANALOG:
-    case MSP2_INAV_GET_LINK_STATS: case MSP_LOOP_TIME: case MSP_RC_TUNING: case MSP2_INAV_RATE_PROFILE: case MSP2_PID: case MSP_PIDNAMES:
+    case MSP2_INAV_GET_LINK_STATS: case MSP_LOOP_TIME: case MSP_RC_TUNING: case MSP2_INAV_RATE_PROFILE: case MSP_PIDNAMES:
     case MSP_MODE_RANGES: case MSP_ADJUSTMENT_RANGES: case MSP_BOXNAMES: case MSP_BOXIDS: case MSP_MISC: case MSP2_INAV_MISC: case MSP2_INAV_MISC2:
     case MSP2_INAV_BATTERY_CONFIG: case MSP_RAW_GPS: case MSP_COMP_GPS: case MSP_NAV_STATUS: case MSP_GPSSVINFO: case MSP_GPSSTATISTICS:
     case MSP2_ADSB_VEHICLE_LIST: case MSP_DEBUG: case MSP2_INAV_DEBUG: case MSP_UID: case MSP_FEATURE: case MSP_BOARD_ALIGNMENT:
@@ -88,26 +88,3 @@ bool simRealFlightInit(char *ip, uint8_t *mapping, uint8_t count, bool imu) { (v
 void simXPlaneClose(void) {}
 void simRealFlightClose(void) {}
 
-/* A message from a ground station, for a test in flight; true: INAV obeyed */
-bool port_sim_message(int what, const uint8_t *data, int size)
-{
-    static uint8_t in[64], out[8192];
-    memcpy(in, data, size);
-    mspPacket_t cmd = { .buf = { .ptr = in, .end = in + size }, .cmd = what };
-    mspPacket_t reply = { .buf = { .ptr = out, .end = out + sizeof out } };
-    mspPostProcessFnPtr after = NULL;
-    return mspFcProcessCommand(&cmd, &reply, &after) == MSP_RESULT_ACK;
-}
-/* INAV opens its console now, for a test; true: it is open */
-bool port_sim_console(void)
-{
-    cliEnter(findSerialPortUsageByIdentifier(SERIAL_PORT_USART1)->serialPort);
-    return cliMode;
-}
-/* A sum over all settings in memory */
-uint32_t port_sim_settings_sum(void)
-{
-    uint32_t sum = 2166136261u;
-    PG_FOREACH(reg) for (int i = 0; i < pgSize(reg) * (pgIsSystem(reg) ? 1 : MAX_PROFILE_COUNT); i++) sum = (sum ^ reg->address[i]) * 16777619u;
-    return sum;
-}

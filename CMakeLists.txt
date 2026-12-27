@@ -12,6 +12,9 @@ set(CMAKE_CXX_STANDARD 20)
 add_subdirectory(${ABSTRACTX_PATH} abstractx)
 option(INAV_OWN_SCHEDULER "Comparison build with INAV's own scheduler" OFF)
 option(SIMULATOR "With the simulated aircraft and the tests; OFF for the aircraft" ON)
+if(INAV_OWN_SCHEDULER AND NOT SIMULATOR)
+    message(FATAL_ERROR "INAV_OWN_SCHEDULER is a comparison build for the simulator: its control task would run below 10 Hz on an aircraft")
+endif()
 add_library(flight_abx STATIC src/abx_scheduler.cpp src/profile.cpp src/realtime_setup.cpp src/settings_file.cpp src/output.cpp src/gyro_filters.cpp src/board_link.cpp)
 if(SIMULATOR)
     target_sources(flight_abx PRIVATE sim/world.cpp sim/scenarios.cpp sim/board.cpp)
@@ -27,7 +30,7 @@ set(libs "$<TARGET_FILE:flight_abx>" "$<TARGET_FILE:abstractx_host_posix>" "$<TA
 set(INAV_BUILD ${CMAKE_BINARY_DIR}/inav)
 add_custom_target(inav ALL
     COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{PATH}:${CMAKE_SOURCE_DIR}/.tools"
-        ${CMAKE_COMMAND} -S ${CMAKE_SOURCE_DIR}/external/inav -B ${INAV_BUILD} -DSITL=ON -DINAV_REAL_DIR=${CMAKE_SOURCE_DIR} -DINAV_OWN_SCHEDULER=${INAV_OWN_SCHEDULER}
+        ${CMAKE_COMMAND} -S ${CMAKE_SOURCE_DIR}/external/inav -B ${INAV_BUILD} -DSITL=ON -DINAV_REAL_DIR=${CMAKE_SOURCE_DIR} -DINAV_OWN_SCHEDULER=${INAV_OWN_SCHEDULER} -DINAV_SIMULATOR=${SIMULATOR}
         "-DINAV_REAL_LIBS=-Wl,--start-group$<SEMICOLON>$<JOIN:${libs},$<SEMICOLON>>$<SEMICOLON>-Wl,--end-group"
         -DCMAKE_PROJECT_INCLUDE=${CMAKE_SOURCE_DIR}/cmake/inav_hook.cmake
     COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{PATH}:${CMAKE_SOURCE_DIR}/.tools" ${CMAKE_COMMAND} --build ${INAV_BUILD} --target SITL.elf -j3

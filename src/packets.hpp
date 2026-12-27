@@ -11,6 +11,8 @@ namespace pkt {
 using abstractx::Tlp64;
 enum Tag : uint8_t { kImu = 1, kGps = 2, kMag = 3, kRc = 6, kMotors = 7, kBattery = 8 };   // 7 and 8 are proposals
 inline constexpr int kRcChannels = 6;
+inline constexpr uint64_t kImuPeriodNs = 250'000;  // the E902 sets the chip to 4 kHz; INAV's filters are computed for it
+inline constexpr size_t kMotorsArmedAt = 8;        // motor packet: four uint16 throttles, then bit 0 = INAV is armed
 
 inline Tlp64 make(Tag tag) {
     Tlp64 t{};

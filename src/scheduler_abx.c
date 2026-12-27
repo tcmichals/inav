@@ -81,7 +81,7 @@ const char *port_task_name(int i) { return cfTasks[i].taskName; }
 uint32_t port_task_period_us(int i) { return cfTasks[i].desiredPeriod; }
 uint64_t port_task_last_run_us(int i) { return cfTasks[i].lastExecutedAt; }
 uint64_t port_micros(void) { return micros(); }
-uint32_t port_pid_divider(void) { return constrain(getLooptime() / MAX(1U, getGyroLooptime()), 1, 16); }   /* 16: 4 ms, also when the setting was changed since the start */
+uint32_t port_pid_divider(void) { return constrain(getLooptime() / MAX(1U, getGyroLooptime()), 1, 16); }   /* asked once, at the start */
 void     port_realtime_callbacks(void) { taskRunRealtimeCallbacks(micros()); }
 
 void port_run_task(int i)

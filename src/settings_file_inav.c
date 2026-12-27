@@ -48,6 +48,7 @@ void __wrap_config_streamer_impl_lock(void) { abx_settings_save(eepromData, EEPR
 void __real_systemReset(void);
 void __wrap_systemReset(void)
 {
+    abx_stop_motors();
     (void)abx_settings_finish();                          /* the program starts again and reads the file */
     abx_before_restart();
     __real_systemReset();

@@ -438,6 +438,32 @@ Task<void> dead_axis() {
     co_await wait(5);
     check(st().armed && (st().arming_flags & (1u << 15)) == 0, "all axes good again: arms and flies", st().arming_flags);
 }
+// A fault of the E902 puts a packet behind every IMU sample. The control step must not wait for an empty queue that never comes ([SPEC-IR-11]).
+Task<void> packets_behind() {
+    co_await climb_and_hold(5);
+    const double h = g_world.pos.z;
+    g_world.packet_behind_imu = true;
+    const auto before = flight::g_count;
+    co_await wait(10);
+    const uint32_t imu = flight::g_count.imu - before.imu, steps = flight::g_count.motor_packets - before.motor_packets;
+    check(flight::g_count.unknown - before.unknown >= imu - 2, "a packet nobody knows behind every IMU sample, 10 s", flight::g_count.unknown - before.unknown);
+    check(steps + 2 >= imu / 2 && steps <= imu / 2 + 2, "still one control step for every two IMU samples", steps);
+    check(st().armed && std::fabs(g_world.pos.z - h) < 1, "holds its height, m", g_world.pos.z);
+}
+// The IMU does not sample every 250 us: every filter would sit at another frequency. No arming ([SPEC-IR-11]).
+Task<void> imu_rate() {
+    co_await wait(12);
+    g_world.imu_drop_every = 2;
+    std::printf("  2 kHz: a sample every 500 us\n");
+    co_await try_arm(15, "  refused to arm");
+    g_world.imu_drop_every = 0;
+    g_world.imu_clock = 0.5;
+    std::printf("  8 kHz: a sample every 125 us\n");
+    co_await try_arm(15, "  refused to arm");
+    g_world.imu_clock = 1;
+    co_await climb_and_hold(8);
+    check(st().armed && (st().arming_flags & (1u << 15)) == 0, "4 kHz again: arms and flies", st().arming_flags);
+}
 // Linux holds the flight thread longer than the FPGA waits (20 ms): the motors stop in the air and start again.
 Task<void> stall_long() {
     g_queue_overflows = true;
@@ -713,7 +739,7 @@ Task<void> main_task() {
     struct Item { const char* name; Task<void> (*fn)(); };
     static const Item items[] = {{"axes", axes}, {"hover", hover}, {"wind", wind}, {"sticks", sticks_test}, {"rth", rth}, {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short},
                                  {"switched_off", switched_off}, {"imu_loss", imu_loss}, {"imu_frozen", imu_frozen}, {"imu_stuck", imu_stuck}, {"imu_dropped", imu_dropped}, {"stall", stall}, {"bad_values", bad_values}, {"mag_loss", mag_loss}, {"gps_loss", gps_loss}, {"gps_and_rc_loss", gps_and_rc_loss}, {"no_arm", no_arm}, {"bad_packets", bad_packets}, {"bad_messages", bad_messages},
-                                 {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"gps_jump_rth", gps_jump_rth}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"angle_mode", angle_mode},
+                                 {"damaged_packets", damaged_packets}, {"gps_jump", gps_jump}, {"gps_jump_rth", gps_jump_rth}, {"dead_axis", dead_axis}, {"stall_long", stall_long}, {"packets_behind", packets_behind}, {"imu_rate", imu_rate}, {"angle_mode", angle_mode},
                                  {"frame_heavy", other_aircraft}, {"frame_light", other_aircraft}, {"frame_slow_motors", other_aircraft}, {"frame_more_inertia", other_aircraft},
                                  {"frame_less_inertia", other_aircraft}, {"vibration", other_aircraft}, {"vibration_40", other_aircraft}, {"vibration_60", other_aircraft}, {"gusts", other_aircraft},
                                  {"battery", battery}, {"no_battery", no_battery}, {"calm_landing", calm_landing}, {"battery_comp", battery}, {"rc_repeated", rc_repeated}, {"board_restarts", board_restarts}, {"fpga_gone", fpga_gone}, {"high_landing", high_landing}, {"gps_repeats", gps_repeats}, {"switch_in_failsafe", switch_in_failsafe}, {"no_fix", no_fix}};

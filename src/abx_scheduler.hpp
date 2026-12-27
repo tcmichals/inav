@@ -4,7 +4,8 @@
 #include "packets.hpp"
 
 namespace flight {
-inline abstractx::coro::AsyncQueue<abstractx::Tlp64, 64> g_rx;   // packets for INAV
+inline constexpr uint32_t kRxDepth = 64;
+inline abstractx::coro::AsyncQueue<abstractx::Tlp64, kRxDepth> g_rx;   // packets for INAV
 using MotorSink = void (*)(const abstractx::Tlp64&);
 inline MotorSink g_motor_sink = nullptr;
 struct Counters { uint32_t imu, mag, gps, rc, unknown, motor_packets, no_imu_disarms, imu_old, imu_missed, gps_false, battery, battery_bad; };

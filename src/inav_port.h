@@ -31,7 +31,7 @@ typedef struct {
 } port_status_t;
 
 void port_imu(const int16_t gyro[3], const int16_t acc[3]);
-void port_imu_axis_dead(bool dead);
+void port_imu_faulty(bool axis_dead, bool wrong_rate);    /* INAV reports a hardware fault and does not arm */
 void port_mag(const int16_t field[3]);
 void port_gps(const port_gps_t *g);
 void port_rc(const uint16_t *us, int count);
@@ -52,7 +52,8 @@ uint64_t port_micros(void);
 
 /* ---- INAV calls C++ ---- */
 void abx_run_once(void);                              /* takes the place of INAV's scheduler() */
-void abx_motors(const uint16_t *dshot, int count);    /* 0 = stop, 48..2047 = running */
+void abx_stop_motors(void);                         /* before the program ends: stop, and disarmed */
+void abx_motors(const uint16_t *dshot, int count, bool armed);    /* 0 = stop, 48..2047 = running */
 
 /* ---- INAV's blackbox bytes into the recording ---- */
 enum { ABX_BLACKBOX_PART = 900 };                     /* fits into one packet of the recording */

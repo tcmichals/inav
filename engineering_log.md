@@ -61,3 +61,15 @@
 * **product-bug** (INAV): the console opens in flight if `#` came just before arming. Closed [SPEC-IR-12].
 * **process-gap**: the simulator set return home by itself. It now flies with the program's own failsafe settings; only the measured values (calibration, throttle) are its own.
 * **Open**: a dead accelerometer z axis, and shaking at 15 to 33 Hz, make it climb.
+
+## 2026-12-27: Two code reviews, a project review and a simplify review
+* **Decision** (owner): reviews of the code and of the project, then fix what they find.
+* **product-bug** (ours): a packet of another kind behind an IMU packet postponed the control step: 1,015 of 84,599 steps in a hover through the board link, none without it, so no flight showed it. A fault of the E902 that puts a packet behind every sample would have stopped all steps while INAV stayed armed. Asked after every packet now [SPEC-IR-11]; `fly_packets_behind` fell from the sky on the old code.
+* **product-bug** (ours): an FPGA that was gone for 161 to 199 ms let the motors run for 19 ms and then stopped them for good: the time was counted between two questions, not two answers. And any packet of zeros released held motors, which `feature MOTOR_STOP` sends while armed. The motor packet now says whether INAV is armed [SPEC-IR-34]; 14 gap lengths in `unit_tests`.
+* **product-bug** (ours): the gap without IMU data was judged only every 5 ms; a packet taken first after a pause would have hidden it. Judged before the packet counts now. No test makes the packet win, in the simulator the timer always runs first.
+* **product-bug** (ours): `looptime` written by a ground station changed the number of packets per control step at once, the filters only after a restart. And nothing checked that the IMU really sends every 250 us. Divider fixed at the start; a wrong rate is a hardware fault, no arming [SPEC-IR-11]; `fly_imu_rate` armed at 2 and 8 kHz on the old code.
+* **product-bug** (ours): the count of missing IMU packets used the shortest gap ever seen as the period, so one short gap would have spoiled it for the rest of the flight. It uses 250 us now [SPEC-IR-15].
+* **product-bug** (INAV): the question `MSP2_PID` sets the gains again when EZ Tune is on. Off the list [SPEC-IR-12].
+* **process-gap**: ten functions for the simulated flights were in the aircraft's program, although [SPEC-IR-14] said the simulator is not. `aircraft_program` looked for the simulator's names only; it looks for `port_sim_` now, and they are in `sim/test_hooks.c`.
+* **Measured**: the E902's program is 122,359 of 131,072 bytes (before 125,257) with these fixes: a 2 KB default buffer of AbstractX that the E902 never used, and a 64-bit division.
+* **Open**: nothing ran on the board. `ABSTRACTX_IO_PENDING_TAGS` 32 to 8 (3 KB) and a smaller coroutine pool wait for a measurement there. An exit from a signal sends no stop packet.

@@ -7,7 +7,7 @@ From INAV to the ESCs, and from the receiver to INAV: who does what, every way i
 ## Motors
 | Step | Who | What |
 | :--- | :--- | :--- |
-| 1 | INAV on Linux, each control step (500 us) | a packet with four DShot values: 0 is stop, 48 to 2047 run. Its time stamp is the one of the IMU sample behind it |
+| 1 | INAV on Linux, each control step (500 us) | a packet with four DShot values: 0 is stop, 48 to 2047 run; and whether INAV is armed. Its time stamp is the one of the IMU sample behind it |
 | 2 | shared memory | 32 places. Linux never waits; when the E902 is late the oldest are lost |
 | 3 | E902, looks every 50 us | takes the newest, checks it, sends it to the FPGA in one SPI packet with a checksum |
 | 4 | FPGA | keeps the four values, sends DShot600 frames 1000 times a second |

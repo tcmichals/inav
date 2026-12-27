@@ -65,6 +65,7 @@ void inav_sends(std::initializer_list<int> motors, uint64_t sample_us) {
     t.wire.timestamp_ns = sample_us * 1000;
     size_t i = 0;
     for (const int m : motors) { t.wire.payload[i++] = static_cast<uint8_t>(m); t.wire.payload[i++] = static_cast<uint8_t>(m >> 8); }
+    t.wire.payload[board::kArmedAt] = *motors.begin() != 0;        // armed while it sends a throttle
     g_inav.put(t);
 }
 // The E902 for some time: it looks every 50 us for motor packets. INAV sends every 500 us, 100 us after the sample.

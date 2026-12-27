@@ -113,10 +113,10 @@ bool __wrap_fakeMagDetect(magDev_t *d) { d->init = magInitFn; d->read = magReadF
 
 /* An axis whose value stands still: INAV says "hardware failure" and does not arm. In flight nothing changes ([SPEC-IR-24]). */
 // @from inav sensors/diagnostics.c: isHardwareHealthy | different [SPEC-IR-24]: also false for a dead IMU axis
-static bool imuAxisDead;
-void port_imu_axis_dead(bool dead) { imuAxisDead = dead; }
+static bool imuAxisDead, imuWrongRate;
+void port_imu_faulty(bool axis_dead, bool wrong_rate) { imuAxisDead = axis_dead; imuWrongRate = wrong_rate; }
 bool __real_isHardwareHealthy(void);
-bool __wrap_isHardwareHealthy(void) { return !imuAxisDead && __real_isHardwareHealthy(); }
+bool __wrap_isHardwareHealthy(void) { return !imuAxisDead && !imuWrongRate && __real_isHardwareHealthy(); }
 
 /* INAV's Linux build calls every compass calibrated. This is the check of INAV's other builds: never calibrated means default values. */
 // @from inav sensors/compass.c: compassUpdate | different [SPEC-IR-22]: INAV's function runs, then its own calibration check is put back
@@ -203,12 +203,12 @@ void __wrap_writeMotors(void)
     __real_writeMotors();
     refuseDeadlyFailsafe();                              /* every control step, also while disarmed */
     uint16_t out[4] = { 0 };
-    if (feature(FEATURE_REVERSIBLE_MOTORS)) { abx_motors(out, 4); return; }   /* its idle value would spin them; see validateAndFixTargetConfig() */
+    if (feature(FEATURE_REVERSIBLE_MOTORS)) { abx_motors(out, 4, ARMING_FLAG(ARMED)); return; }   /* its idle value would spin them; see validateAndFixTargetConfig() */
     const int idle = getThrottleIdleValue(), low = motorConfig()->mincommand, high = getMaxThrottle();
     for (int i = 0; i < 4 && i < getMotorCount(); i++) {
         if (motor[i] >= idle) out[i] = constrain((int)scaleRangef(motor[i], low, high, DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE), DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE);
     }
-    abx_motors(out, 4);
+    abx_motors(out, 4, ARMING_FLAG(ARMED));
 }
 /* INAV's Linux build lets a desktop simulator hold this lock; nobody holds it here. */
 bool __wrap_lockMainPID(void) { return true; }
@@ -258,41 +258,6 @@ void validateAndFixTargetConfig(void)
     const int step = 250;                                /* the control loop runs on IMU packets, one every 250 us; INAV accepts even 0 */
     gyroConfigMutable()->looptime = constrain((gyroConfig()->looptime + step / 2) / step * step, step, 4000);
 }
-/* Settings that INAV accepts and that must not reach the motors, for a test */
-void port_sim_bad_settings(void)
-{
-    featureSet(FEATURE_REVERSIBLE_MOTORS);
-    gyroConfigMutable()->looptime = 0;
-}
-/* What a pilot would set after calibration and a hover: values of the simulated aircraft. */
-void port_sim_settings(int throttle)
-{
-    accelerometerConfigMutable()->accZero.raw[X] = 1;    /* the simulated accelerometer has this offset */
-    compassConfigMutable()->magZero.raw[X] = 1;          /* calibrated: not the default */
-    compassConfigMutable()->mag_align = CW0_DEG;         /* INAV assumes 270 deg flipped unless told; the real mounting is open */
-    batteryProfilesMutable(0)->nav.mc.hover_throttle = 1390;
-    batteryProfilesMutable(0)->failsafe_throttle = throttle;
-}
-void port_sim_lands_in_failsafe(void) { failsafeConfigMutable()->failsafe_procedure = FAILSAFE_PROCEDURE_AUTO_LANDING; }
-/* One thing a new aircraft has not been given yet, for a test; true: given */
-void port_sim_prepared(bool compass, bool accelerometer, int failsafe_throttle)
-{
-    compassConfigMutable()->magZero.raw[X] = compass;
-    accelerometerConfigMutable()->accZero.raw[X] = accelerometer;
-    accSetCalibrationValues();                           /* INAV looks at this one only when it loads the settings */
-    batteryProfilesMutable(0)->failsafe_throttle = failsafe_throttle;
-}
-/* Every gyro filter this build has, so that one flight goes through all of them. */
-void port_sim_all_filters(void)
-{
-    gyroConfigMutable()->gyroLuluEnabled = true;
-    gyroConfigMutable()->gyroFilterMode = GYRO_FILTER_MODE_DYNAMIC;
-}
-
-/* The throttle rises as the voltage falls: one of INAV's options, for a test */
-void port_sim_throttle_compensation(void) { featureSet(FEATURE_THR_VBAT_COMP); }
-bool port_sim_throttle_compensated(void) { return feature(FEATURE_THR_VBAT_COMP); }
-
 void port_status(port_status_t *s)
 {
     memset(s, 0, sizeof *s);

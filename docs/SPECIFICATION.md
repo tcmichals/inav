@@ -60,9 +60,14 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-11]` Old Data and Lost Time Do Not Reach the Control Loop
 * **Requirement**: an IMU packet with the number and time of the one before, or the 80th in a row with the same values (20 ms), is not a measurement. It runs nothing, so after 20 ms without new ones the FPGA stops the motors, and after 200 ms INAV disarms.
 * **Requirement**: when the flight thread was held up, all waiting IMU packets go into the gyro average and one control step follows. No step comes sooner than three quarters of the control period after the last one.
+* **Requirement**: whether a control step is due is asked after every packet, not only after an IMU packet. Before, a packet of another kind that waited behind the IMU packet postponed the step by one IMU period: with the board link 1,015 of 84,599 steps in a hover, and a fault of the E902 that puts a packet behind every sample would have stopped all steps while INAV stayed armed (code review, 2026-12-27).
+* **Requirement**: when more packets were taken in a row than the queue holds (64) and it was never empty, the packets are not a backlog: a step runs when it is due, also with packets waiting.
+* **Requirement**: a gap of more than 200 ms is judged when the next IMU packet is taken, before it counts as new data, and every 5 ms. Before, a packet that was taken first after a pause hid the gap, and the motors would have started again by themselves (code review, 2026-12-27).
+* **Requirement**: the number of IMU packets per control step is fixed at the start, with the filters. A `looptime` written by a ground station acts after a restart, as in INAV.
+* **Requirement**: the IMU must send a sample every 250 us: every filter is computed for that. When fewer than half of 1,000 gaps between the E902's time stamps are within 20 % of it, INAV reports a hardware fault and does not arm ([SPEC-IR-24]).
 * **Why**: the control loop divides by the time between two steps. In the simulator a pause of 2 ms was enough to tip the aircraft over (2026-12-27).
 * **Limit**: the queue holds 64 packets, 16 ms. In a longer pause the newest are lost. After more than 20 ms the FPGA has stopped the motors; what happens when they start again in the air is open.
-* **Verified by**: `spec-change-review`; `fly_imu_frozen`, `fly_imu_stuck`, `fly_stall`
+* **Verified by**: `spec-change-review`; `fly_imu_frozen`, `fly_imu_stuck`, `fly_stall`, `fly_stall_long`, `fly_packets_behind`, `fly_imu_rate`; no test makes the packet win against the 5 ms check
 * **Implementation Target**: `src/abx_scheduler.cpp`
 
 ### `[SPEC-IR-21]` The Arm Switch Stops the Motors in Flight
@@ -75,6 +80,8 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-12]` The Ground Station Can Not Stop the Flight Program
 * **Requirement**: a ground station that vanishes, or asks and never reads, neither ends nor delays the flight program. An answer that does not fit into the network buffer is lost.
 * **Requirement**: while armed, a ground station may only ask. Every message that changes something is refused, by a list of the questions that are allowed: settings, modes, missions, sticks, restarts, and messages that a later INAV adds.
+* **Requirement**: a question whose handler in INAV also writes is not on the list: `MSP2_PID` runs EZ Tune, which sets the gains again (code review, 2026-12-27).
+* **Requirement**: before the program starts again or ends on the flight thread, it sends one motor packet with stop and "not armed". From another thread (a signal) it sends nothing: the link has one writer, and the FPGA stops the motors after 20 ms.
 * **Requirement**: `MSP_SIMULATOR` and passthrough of a serial port are always refused. A restart into the boot loader, from a message or the console, starts the program again instead of ending it.
 * **Why**: second looks on 2026-12-27 brought the simulated aircraft down with one message, first with `MSP_SIMULATOR`, then by moving the arm switch's range (it fell from 9 m) and by changing the loop time. Passthrough held up the program for good.
 * **Limit**: no tuning from the ground station in flight. While disarmed everybody who reaches the port can change every setting and run the motors for a test. INAV's console does not open while armed, also not when `#` came just before arming: INAV opens it 100 ms later without looking again. That ground station connection is then dead until a restart.
@@ -185,7 +192,8 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: only the newest motor packet counts, and none is ever sent twice. When INAV stops sending, the FPGA stops the motors after 20 ms.
 * **Requirement**: refused for all four motors: a value of 1 to 47 (ESC commands) or above 2047, and a command whose IMU sample is older than 10 ms or from the future. A stop is always passed on.
 * **Requirement**: the motor outputs are switched on by the E902, and again within 20 ms after the FPGA has restarted.
-* **Requirement**: motors that the FPGA has stopped, because it was gone for 0.2 s or longer (FPGA started again, or its cable was off), do not start again by themselves. INAV keeps sending, it does not see this. The E902 sends stop instead, until INAV has disarmed once.
+* **Requirement**: motors that the FPGA has stopped, because it did not answer for 0.2 s or longer (FPGA started again, or its cable was off), do not start again by themselves. INAV keeps sending, it does not see this. The E902 sends stop instead, until a motor packet says that INAV is disarmed (byte 8, bit 0: armed).
+* **Requirement**: while the FPGA has not answered for 60 ms (three rounds), no command but stop is passed: nobody knows yet how long it will be. The time is counted between two answers, not between two questions. Before, a gap of 161 to 199 ms let the motors run for 19 ms and then stopped them for good (code review, 2026-12-27).
 * **Limit**: the link sends nothing to an FPGA that does not answer, so every broken wire between the two stops the motors after 20 ms, also one that only carries answers.
 * **Why**: with the FPGA gone for 3 s the simulated aircraft fell from 22 m, lay on the ground, and then all four motors started at full power (second look, 2026-12-27).
 * **Requirement**: six channels every 20 ms. If the FPGA marks one as bad, no RC packet is sent, so that INAV's failsafe acts.
@@ -204,11 +212,12 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
 * **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.
 * **Requirement**: INAV's clients for X-Plane and RealFlight are in neither build. `--sim` ends the program: they would feed INAV with a simulator's data.
+* **Requirement**: the functions with which the simulated flights change INAV's settings or send it messages (`port_sim_*`) are in `sim/test_hooks.c`, not in the aircraft's program. The comparison build with INAV's own scheduler can not be configured for the aircraft.
 * **Verified by**: `spec-change-review`; `aircraft_program`
 * **Implementation Target**: `src/no_simulator.cpp`
 
 ### `[SPEC-IR-15]` Lost Packets Are Counted
-* **Requirement**: an IMU sample that the E902 took and that never reached INAV is counted, from the gap between the time stamps. In a flight without injected faults the count is zero.
+* **Requirement**: an IMU sample that the E902 took and that never reached INAV is counted, from the gap between the time stamps and the period of 250 us. In a flight without injected faults the count is zero.
 * **Why**: owner, 2026-12-27: no packets lost between E902 and INAV. Until then only repeated packets were noticed.
 * **Limit**: compass, GPS and RC packets are not covered. A sample the E902 itself missed looks the same as one lost on the way.
 * **Verified by**: `spec-change-review`; `fly_imu_dropped`

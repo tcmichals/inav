@@ -19,7 +19,7 @@ def check(ok, what):
 def traces(program):
     symbols = subprocess.run(["nm", "-C", program], capture_output=True, text=True, check=True).stdout
     texts = pathlib.Path(program).read_bytes()
-    return [s for s in ("sim::World", "sim::g_world", "main_task", "sim_stall_us") if s in symbols] + \
+    return [s for s in ("sim::World", "sim::g_world", "main_task", "sim_stall_us", "port_sim_") if s in symbols] + \
            [t for t in ("INAV_SIM_FAILSAFE_THROTTLE", "INAV_SIM_ALL_FILTERS", "climb_and_hold", "scenario %s") if t.encode() in texts]
 symbols = subprocess.run(["nm", elf], capture_output=True, text=True, check=True).stdout
 found = [s for s in ("exchangeDataWithXPlane", "soapWorker", "soapClientConnect") if s in symbols]

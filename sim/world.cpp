@@ -110,11 +110,12 @@ void World::send_due_packets(uint64_t now) {
             pkt::put_be16(t.wire.payload + 8 + 2 * i, s16((gyro[i] * 180 / M_PI + bias[i] + noise(0.1)) * 16.4));
         }
         ++imu_sequence;
-        t.wire.timestamp_ns = now * 1000;                      // like the E902: a time stamp, no number
+        t.wire.timestamp_ns = static_cast<uint64_t>(static_cast<double>(now) * 1000 * imu_clock);   // like the E902: a time stamp, no number
         if (imu_repeat && imu_sequence > 1) { t = last_imu; }                                    // the link hands over the same packet again
         if (imu_stuck) std::memcpy(t.wire.payload, last_imu.wire.payload, sizeof t.wire.payload);  // new packets, but the chip's values stand still
         last_imu = t;
         if (imu_drop_every && imu_sequence % imu_drop_every == 0) ++imu_dropped; else send(t);
+        if (packet_behind_imu) send(pkt::make(static_cast<pkt::Tag>(9)));
     }
     if (mag_on && now % kMagUs == 0) {      // field points north (turned east by the declination) and down
         const Vec b = to_body(R, {std::cos(kDip) * std::cos(kDeclination), -std::cos(kDip) * std::sin(kDeclination), -std::sin(kDip)});

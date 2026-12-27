@@ -12,6 +12,7 @@
 #include "abstractx/host/posix_host.hpp"
 #include <utility>
 #include <algorithm>
+#include <pthread.h>
 #include <cstdio>
 #include <cstdlib>
 
@@ -22,6 +23,9 @@ constexpr uint32_t kImuLostUs = 200'000;
 uint64_t g_last_imu_us = 0;
 uint64_t g_sample_ns = 0;    // the E902's time stamp of the newest IMU sample
 uint32_t g_imu_since_pid = 0;
+pthread_t g_flight_thread;
+uint32_t g_pid_divider = 2;  // IMU packets per control step; fixed at the start, as the filters are ([SPEC-IR-11])
+uint32_t g_taken_in_a_row = 0;   // packets since the queue was last empty
 
 uint64_t g_imu_taken = 0;   // profiler: when the IMU packet now being worked on was taken
 
@@ -81,13 +85,44 @@ public:
         const uint64_t before = std::exchange(last_ns_, stamp_ns);
         if (before == 0 || stamp_ns <= before) return 0;           // the first one, or the E902 restarted and its clock too
         const uint64_t gap = stamp_ns - before;
-        period_ns_ = period_ns_ == 0 ? gap : std::min(period_ns_, gap);
-        return static_cast<uint32_t>((gap + period_ns_ / 2) / period_ns_ - 1);
+        ++gaps_;
+        if (gap * 5 >= pkt::kImuPeriodNs * 4 && gap * 5 <= pkt::kImuPeriodNs * 6) ++right_;
+        if (gaps_ == kWindow) { wrong_rate_ = right_ * 2 < kWindow; gaps_ = right_ = 0; }
+        const uint64_t samples = (gap + pkt::kImuPeriodNs / 2) / pkt::kImuPeriodNs;   // one short gap does not change the measure
+        return samples == 0 ? 0 : static_cast<uint32_t>(samples - 1);
     }
+    // The chip does not sample every 250 us: every filter would be at another frequency ([SPEC-IR-11])
+    bool wrong_rate() const { return wrong_rate_; }
 private:
-    uint64_t last_ns_ = 0, period_ns_ = 0;                         // period: the shortest gap seen
+    static constexpr uint32_t kWindow = 1000;
+    uint64_t last_ns_ = 0;
+    uint32_t gaps_ = 0, right_ = 0;
+    bool wrong_rate_ = false;
 };
 MissedImuData missed;
+
+// Without IMU packets the control task does not run, so no motor command goes out either; after 0.2 s nothing may start by itself.
+// Asked before an IMU packet counts as new data, and every 5 ms ([SPEC-IR-11]).
+void disarm_if_imu_was_lost() {
+    if (g_last_imu_us == 0 || port_micros() - g_last_imu_us <= kImuLostUs) return;
+    port_status_t s;
+    port_status(&s);
+    if (s.armed) { ++flight::g_count.no_imu_disarms; port_disarm_no_imu(); }
+}
+
+// After a pause of the flight thread, the packets that waited all go into the gyro average, and one control step follows. A step for
+// each would see almost no time between them, and the D-term divides by that time ([SPEC-IR-11]).
+// INAV's scheduler keeps the time between two steps above the period; a quarter less is allowed here for packets that come early.
+void control_step_if_due() {
+    g_taken_in_a_row = flight::g_rx.empty() ? 0 : g_taken_in_a_row + 1;
+    if (g_imu_since_pid < g_pid_divider) return;
+    if (g_taken_in_a_row != 0 && g_taken_in_a_row <= flight::kRxDepth) return;   // a backlog: first all of it
+    const int pid = port_task_index(PORT_TASK_PID);
+    if (port_micros() - port_task_last_run_us(pid) < port_task_period_us(pid) * 3 / 4) return;
+    g_imu_since_pid = 0;
+    run(PORT_TASK_PID);
+    port_realtime_callbacks();
+}
 
 // Sensor and RC packets, in the order they arrive.
 Task<void> packets() {
@@ -100,23 +135,16 @@ Task<void> packets() {
             const int16_t acc[3] = {pkt::be16(p + 2), pkt::be16(p + 4), pkt::be16(p + 6)};
             const int16_t gyro[3] = {pkt::be16(p + 8), pkt::be16(p + 10), pkt::be16(p + 12)};
             if (!is_new(t)) { ++flight::g_count.imu_old; break; }
+            disarm_if_imu_was_lost();
             flight::g_count.imu_missed += missed(t.wire.timestamp_ns);
             g_sample_ns = t.wire.timestamp_ns;
             g_imu_taken = profile::on() ? profile::now() : 0;
             port_imu(gyro, acc);
-            port_imu_axis_dead(dead_axis(p + 2));
+            port_imu_faulty(dead_axis(p + 2), missed.wrong_rate());
             g_last_imu_us = port_micros();
             ++flight::g_count.imu;
             run(PORT_TASK_GYRO);                                   // always gyro first, then control
-            // After a pause of the flight thread, the packets that waited all go into the gyro average, and one control step follows. A step for
-            // each would see almost no time between them, and the D-term divides by that time ([SPEC-IR-11]).
-            // INAV's scheduler keeps the time between two steps above the period; a quarter less is allowed here for packets that come early.
-            if (++g_imu_since_pid >= port_pid_divider() && flight::g_rx.empty() &&
-                port_micros() - port_task_last_run_us(port_task_index(PORT_TASK_PID)) >= port_task_period_us(port_task_index(PORT_TASK_PID)) * 3 / 4) {
-                g_imu_since_pid = 0;
-                run(PORT_TASK_PID);
-                port_realtime_callbacks();
-            }
+            ++g_imu_since_pid;
             break;
         }
         case pkt::kMag: {
@@ -153,6 +181,7 @@ Task<void> packets() {
             break;
         default: ++flight::g_count.unknown;                        // never read as another sensor
         }
+        control_step_if_due();                                     // after every packet: one behind an IMU packet must not postpone it
     }
 }
 
@@ -176,16 +205,10 @@ Task<void> imu_watch() {
     auto& timer = abstractx::hal::get_timer_driver();
     for (;;) {
         co_await timer.sleep_us_async(5'000);
-        // Without IMU packets the control task does not run, so no motor command goes out either.
-        if (g_last_imu_us != 0 && port_micros() - g_last_imu_us > kImuLostUs) {
-            port_status_t s;
-            port_status(&s);
-            if (s.armed) { ++flight::g_count.no_imu_disarms; port_disarm_no_imu(); }
-        }
+        disarm_if_imu_was_lost();
     }
 }
 
-bool sim_spawn_dummy;
 // All of INAV's other tasks side by side, under one of AbstractX's 16 places for spawned coroutines.
 Task<int> tasks_from(int i) {
     // the gyro and control tasks run on IMU packets only
@@ -202,6 +225,9 @@ Task<int> tasks_from(int i) {
 Task<void> inav_tasks() { (void)co_await tasks_from(0); }
 
 void start() {
+    g_pid_divider = port_pid_divider();
+    g_flight_thread = pthread_self();
+    std::atexit(abx_stop_motors);
     bool ok = abstractx::init(profile::config()) && abstractx::spawn(packets(), "packets") && abstractx::spawn(imu_watch(), "imu_watch");
     ok = ok && abstractx::spawn(inav_tasks(), "inav_tasks");
     profile::started();
@@ -228,8 +254,18 @@ extern "C" void abx_run_once(void) {
     (void)abstractx::posix_host::run_until([](void*) noexcept { return false; }, nullptr, 100'000);
 }
 
-extern "C" void abx_motors(const uint16_t* dshot, int count) {
+// The last word before the program ends or starts again: stop, and disarmed. Without it only the FPGA's 20 ms rule stops the motors.
+// On the flight thread only: the link has one writer.
+extern "C" void abx_stop_motors(void) {
+    if (!flight::g_motor_sink || !pthread_equal(pthread_self(), g_flight_thread)) return;
+    pkt::Tlp64 t = pkt::make(pkt::kMotors);                        // all throttles 0, not armed
+    t.wire.timestamp_ns = g_sample_ns;
+    flight::g_motor_sink(t);
+}
+
+extern "C" void abx_motors(const uint16_t* dshot, int count, bool armed) {
     pkt::Tlp64 t = pkt::make(pkt::kMotors);
+    t.wire.payload[pkt::kMotorsArmedAt] = armed;                   // the E902 lets held motors go only when INAV is disarmed ([SPEC-IR-34])
     t.wire.timestamp_ns = g_sample_ns;                             // the E902 refuses a command from an old sample ([SPEC-IR-34])
     for (int i = 0; i < count; ++i) {
         pkt::put<uint16_t>(t, static_cast<size_t>(2 * i), dshot[i]);

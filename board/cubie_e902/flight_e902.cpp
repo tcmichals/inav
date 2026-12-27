@@ -90,7 +90,7 @@ ax::coro::Task<void> imu_task() {
     g_count.imu_state = "on";
     for (;;) {
         const Tlp64 t = co_await g_io.async_await_stream(ax::Channel::Telemetry);
-        if (t.wire.type != ASP_TLP_TYPE_DMA_STREAM) co_return;
+        if (t.wire.type != ASP_TLP_TYPE_DMA_STREAM) continue;   // not a sample; the task never ends
         send(t);
         ++g_count.imu;
     }

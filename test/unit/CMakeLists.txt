@@ -37,8 +37,8 @@ add_library(inav_reference STATIC inav_reference.c inav_kalman_linux.c ${inav}/s
 target_include_directories(inav_reference SYSTEM PUBLIC inav_headers ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR} ${inav}/src/main ${dsp}/Include ${inav}/lib/main/CMSIS/Core/Include)
 target_compile_definitions(inav_reference PUBLIC ARM_MATH_CM0)     # the plain C version of ARM's library
 target_compile_options(inav_reference PRIVATE -std=gnu17 -w)
-add_executable(unit_tests gyro_filters_test.cpp)
-target_include_directories(unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_executable(unit_tests gyro_filters_test.cpp bridge_test.cpp)
+target_include_directories(unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/src ${ABSTRACTX_PATH}/include)
 target_compile_options(unit_tests PRIVATE -Wall -Wextra)
 target_link_libraries(unit_tests PRIVATE inav_reference catch2 m)
 add_test(NAME unit_tests COMMAND unit_tests)
