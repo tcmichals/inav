@@ -5,6 +5,7 @@ Read `docs/SPECIFICATION.md`, then `../flight/docs/SPECIFICATION.md` [SPEC-FLIGH
 - Code taken from INAV or Betaflight gets an `@from` mark (`tools/upstream.py`).
 - `external/betaflight` is for reading and for the unit tests only.
 - A C++ part gets unit tests against the original C files, as in `test/unit` ([SPEC-IR-08]). Do not loosen a limit before the reason for the difference is known.
+- Next C++ part, or a Betaflight feature: follow `.agents/skills/cpp-part/SKILL.md`. Before a commit: `.agents/skills/spec-change-review/SKILL.md`.
 - A fault in INAV goes into `docs/INAV_ISSUES.md`. Send nothing to INAV without the owner.
 - Build: `ABSTRACTX_PATH=<checkout> ./build.sh`. Test: `ctest --test-dir build -j3 --output-on-failure`.
 - Expected values in tests come from the movement of the aircraft, not from what INAV printed.
