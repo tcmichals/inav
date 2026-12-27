@@ -94,14 +94,14 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 
 ### `[SPEC-IR-24]` One Dead Axis of the IMU: No Arming
 * **Requirement**: when one of the six IMU values stands still for 400 samples (0.1 s) while disarmed, the program does not arm; INAV names it as a hardware failure.
-* **Limit**: in flight nothing is done. A dead roll or pitch gyro turns the simulated aircraft over (measured 2026-12-27: down after 3.8 s with 15.6 m/s, motors still armed). A dead yaw gyro or accelerometer axis flies on. Switching the motors off by itself is the owner's decision: a false alarm would be a crash.
+* **Limit**: in flight nothing is done. A dead roll or pitch gyro turns the simulated aircraft over (measured 2026-12-27: down after 3.8 s with 15.6 m/s, motors still armed). A dead yaw gyro or accelerometer axis flies on. The motors stay on, as in INAV (owner, 2026-12-27): a false alarm would be a crash. Looked at again when the real chip has been measured.
 * **Verified by**: `spec-change-review`; `fly_dead_axis`
 * **Implementation Target**: `src/abx_scheduler.cpp`, `src/inav_glue.c`
 
 ### `[SPEC-IR-25]` What Wrong Data and Another Airframe Do Is Known
 * **Requirement**: simulated flights keep their place, within the limits in the test, with: damaged GPS, compass, RC and IMU packets; Linux held up for 30, 60 and 150 ms (the motors stop after 20 ms and start again in the air); weight +40 % and -30 %, motors half as fast, inertia doubled and halved; vibration of 100 deg/s and 2 g at 180 Hz; gusts of 2.5 m/s rms in 5 m/s wind.
 * **Requirement**: held up for 400 ms, it is disarmed in the air and the motors stay off ([SPEC-IR-11]).
-* **Known weakness, not fixed**: INAV follows a GPS that jumps. 50 m to the side: it flies 50 m away. 300 m up: it flies into the ground (2 m/s), because without a barometer nothing contradicts the GPS. The tests record this.
+* **Known weakness, not fixed**: INAV follows a GPS that jumps. 50 m to the side: it flies 50 m away. 300 m up: it flies into the ground (2 m/s), because without a barometer nothing contradicts the GPS. The tests record this. Owner, 2026-12-27: do what INAV does, and no barometer.
 * **Limit**: the vibration reaches the sensor only as one sine; the airframe stays symmetrical. Real data can differ.
 * **Verified by**: `spec-change-review`; `fly_damaged_packets`, `fly_gps_jump`, `fly_stall_long`, `fly_angle_mode`, `fly_vibration`, `fly_gusts`
 * **Implementation Target**: `sim/scenarios.cpp`, `sim/world.cpp`
@@ -118,6 +118,13 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: every place where INAV asks `SITL_BUILD`, and what its Linux target switches off, is listed in [LINUX_DIFFERENCES.md](LINUX_DIFFERENCES.md) with what takes its place. What is missing is marked `owner` until the owner accepts it.
 * **Verified by**: `spec-change-review`; `linux_differences`
 * **Implementation Target**: `docs/LINUX_DIFFERENCES.md`
+
+### `[SPEC-IR-28]` Only This Computer Reaches the Ground Station Ports
+* **Requirement**: INAV's network ports have no password, so the program listens on 127.0.0.1 only. A ground station on another computer comes in through ssh: `ssh -L 5760:127.0.0.1:5760 <board>`, then connect it to `127.0.0.1:5760`.
+* **Requirement**: `INAV_LISTEN=<IPv4 address>` opens the ports on that one address instead, for a closed bench network. Anything else in it ends the program.
+* **Limit**: every program and user on the board itself can still connect. With `INAV_LISTEN` there is no password.
+* **Verified by**: `spec-change-review`; `ports_closed`
+* **Implementation Target**: `src/ground_ports.c`
 
 ### `[SPEC-IR-14]` The Aircraft's Program Has No Simulator
 * **Requirement**: with `-DSIMULATOR=OFF` neither the simulated aircraft nor its settings are in the program, and `INAV_SIM` does nothing. Only this build may get motors.

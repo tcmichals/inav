@@ -20,13 +20,13 @@ function(inav_real_apply)
     endforeach()
     list(FILTER files EXCLUDE REGEX "target/SITL/config\\.c$")
     set_target_properties(SITL.elf PROPERTIES SOURCES "${files}")
-    target_sources(SITL.elf PRIVATE ${ours} ${INAV_REAL_DIR}/src/inav_glue.c ${INAV_REAL_DIR}/src/gyro_filters_inav.c ${INAV_REAL_DIR}/src/blackbox_to_recording.c ${INAV_REAL_DIR}/src/settings_file_inav.c)
+    target_sources(SITL.elf PRIVATE ${ours} ${INAV_REAL_DIR}/src/inav_glue.c ${INAV_REAL_DIR}/src/gyro_filters_inav.c ${INAV_REAL_DIR}/src/blackbox_to_recording.c ${INAV_REAL_DIR}/src/settings_file_inav.c ${INAV_REAL_DIR}/src/ground_ports.c)
     target_include_directories(SITL.elf PRIVATE ${INAV_REAL_DIR}/src)
     target_link_libraries(SITL.elf PRIVATE ${INAV_REAL_LIBS} stdc++)
     # Link-time optimization ignores --wrap without a word: INAV then runs on its own fake sensors (found 2026-12-26).
     set_target_properties(SITL.elf PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
     foreach(f fakeGyroDetect fakeAccDetect fakeMagDetect gpsFakeHandle writeMotors lockMainPID clock_gettime usleep gyroInit gyroFilter gyroUpdateDynamicLpf send mspFcProcessCommand compassUpdate isHardwareHealthy
-            configFileSetPath config_streamer_impl_unlock config_streamer_impl_lock config_streamer_impl_write_word systemReset
+            configFileSetPath config_streamer_impl_unlock config_streamer_impl_lock config_streamer_impl_write_word systemReset bind
             blackboxWrite blackboxPrint blackboxDeviceFlush blackboxDeviceFlushForce blackboxDeviceOpen blackboxDeviceClose isBlackboxDeviceWorking blackboxReplenishHeaderBudget)
         target_link_options(SITL.elf PRIVATE -Wl,--wrap=${f})
     endforeach()

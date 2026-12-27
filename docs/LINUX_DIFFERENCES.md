@@ -21,14 +21,14 @@ States: **same** = no difference in what it does. **ours** = our code takes the 
 | `common/utils.h` | 1 | memory sections | same |
 | `config/config_eeprom.c` | 2 | holds the DShot signal while flash is written; here writing never stops the flight thread | ours [SPEC-IR-26] |
 | `drivers/accgyro/accgyro.c` | 1 | interrupt of the IMU chip | ours: packets |
-| `drivers/adc.c` | 1 | no analog inputs: **battery voltage and current are not measured** | owner |
+| `drivers/adc.c` | 1 | no analog inputs: **battery voltage and current are not measured** | to do before the first hover (owner, 2026-12-27) |
 | `drivers/bus.c` | 3 | no SPI or I2C buses | ours: packets |
 | `drivers/exti.c` | 1 | interrupts from pins | not used |
 | `drivers/io.c` | 1 | pins | not used |
 | `drivers/io.h` | 1 | pins | not used |
 | `drivers/pwm_mapping.c` | 1 | which timer drives which motor | ours: motor packet |
 | `drivers/pwm_output.c` | 1 | motor and servo signals | ours: motor packet |
-| `drivers/serial_tcp.c` | 1 | serial ports are network ports. **No password; anyone on the network can connect** | owner |
+| `drivers/serial_tcp.c` | 1 | serial ports are network ports without a password | ours: only this computer reaches them [SPEC-IR-28] |
 | `drivers/stack_check.c` | 1 | no check of the stack's size; Linux ends a program whose stack is full | same |
 | `drivers/timer.h` | 2 | timers | not used |
 | `drivers/timer_def.h` | 1 | timers | not used |
@@ -56,7 +56,7 @@ States: **same** = no difference in what it does. **ours** = our code takes the 
 ## Switched off in `target/SITL/target.h`
 | What | State |
 | :--- | :--- |
-| Telemetry over the radio: CRSF, SmartPort, FrSky, HoTT, IBUS, Jeti, SRXL, GHST. The pilot sees no battery or GPS data on the transmitter | owner |
+| Telemetry over the radio: CRSF, SmartPort, FrSky, HoTT, IBUS, Jeti, SRXL, GHST. The pilot sees no battery or GPS data on the transmitter | after the first hover (owner, 2026-12-27) |
 | `USE_GYRO_KALMAN` ("strange behaviour under x86" says INAV): stays off [SPEC-IR-10]; `USE_ADAPTIVE_FILTER` | owner |
-| Barometer: only INAV's false one exists. No real one until a packet for it is defined | owner |
+| Barometer: only INAV's false one exists. The aircraft has none | accepted (owner, 2026-12-26 and 2026-12-27) |
 | LED strip, dashboard, camera control, VTX Tramp, ESC programming through the flight controller, PPM and PWM inputs, USB port | owner |

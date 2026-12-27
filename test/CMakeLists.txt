@@ -8,6 +8,8 @@ add_test(NAME trace_is_complete COMMAND ${CMAKE_SOURCE_DIR}/test/check_trace.sh 
 add_test(NAME trace_has_counters COMMAND python3 ${CMAKE_SOURCE_DIR}/test/trace_has_counters.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${ABSTRACTX_PATH} 20930)
 add_test(NAME blackbox_same COMMAND python3 ${CMAKE_SOURCE_DIR}/test/blackbox_same.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20934)
 add_test(NAME storage_stops COMMAND python3 ${CMAKE_SOURCE_DIR}/test/storage_stops.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20910)
+add_test(NAME ports_closed COMMAND python3 ${CMAKE_SOURCE_DIR}/test/ports_closed.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20970)
+set_tests_properties(ports_closed PROPERTIES TIMEOUT 60)
 add_test(NAME settings_safe COMMAND python3 ${CMAKE_SOURCE_DIR}/test/settings_safe.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20950)
 # Builds the aircraft's program first: minutes the first time, seconds after
 add_test(NAME aircraft_program COMMAND python3 ${CMAKE_SOURCE_DIR}/test/aircraft_program.py ${CMAKE_SOURCE_DIR} ${ABSTRACTX_PATH} ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20960)
