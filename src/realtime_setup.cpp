@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <sched.h>
 #include <unistd.h>
 
 namespace {
@@ -26,20 +25,11 @@ Wanted wanted() {
 
 uint64_t realtime::other_cores() {
     const Wanted w = wanted();
-    const long n = sysconf(_SC_NPROCESSORS_CONF);
-    if (!w.set || n < 2) return 0;
-    const uint64_t all = n >= 64 ? ~uint64_t{0} : (uint64_t{1} << n) - 1;
-    return all & ~(uint64_t{1} << w.core);
+    return w.set ? abstractx::target::linux_rt::cores_without(w.core, sysconf(_SC_NPROCESSORS_CONF)) : 0;
 }
 
 void realtime::stop() {
-    if (!wanted().set) return;
-    const sched_param ordinary{};
-    (void)sched_setscheduler(0, SCHED_OTHER, &ordinary);
-    cpu_set_t all;
-    CPU_ZERO(&all);
-    for (int i = 0; i < 64; ++i) CPU_SET(i, &all);
-    (void)sched_setaffinity(0, sizeof all, &all);
+    if (wanted().set) (void)abstractx::target::linux_rt::make_ordinary();
 }
 
 void realtime::start_or_exit() {

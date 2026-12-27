@@ -136,6 +136,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: a file that can not be used is kept as `<file>.unusable`, not overwritten; the program starts with INAV's defaults, with which it does not arm ([SPEC-IR-22]).
 * **Limit**: checked by the order of the system calls, by slow and failing storage, and by killing the program; no power was cut on a real board. It relies on the file system and the SD card keeping their word about `fsync`. The ground station is not told when a save fails. Ended by SIGTERM or SIGKILL, a save under way is lost, the old file stays.
 * **Verified by**: `spec-change-review`; `settings_safe`
+* **Shared**: writing, `fsync` and renaming are AbstractX's `replace_file()` ([SPEC-LINUX-FS-01]) since 2026-12-27; here is who calls it and when.
 * **Implementation Target**: `src/settings_file.cpp`, `src/settings_file_inav.c`
 
 ### `[SPEC-IR-27]` What INAV's Linux Build Leaves Out Is Known
@@ -167,6 +168,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: the program goes on when its terminal is gone (SIGHUP, SIGPIPE). It is stopped with Ctrl-C or SIGTERM. Without the second process it does not start.
 * **Limit**: lost text is not counted. A program started over ssh keeps running after the connection breaks, also on the ground: end it with `kill`. Simulated flights print directly.
 * **Verified by**: `spec-change-review`; `output_never_waits`
+* **Shared**: the pipe and the second process are AbstractX's `divert_output()` ([SPEC-LINUX-OUT-01]) since 2026-12-27, with its own test; here is when it is called (before `main`, not for simulated flights).
 * **Implementation Target**: `src/output.cpp`
 
 ### `[SPEC-IR-31]` Battery Voltage and Current
@@ -259,6 +261,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Why**: owner, 2026-12-27: locked memory like ArduPilot. The program before this one ignored failures.
 * **Limit**: other programs can still use that core; keeping them off is part of the board's set-up. A ground station connection opened later runs on the flight core with normal priority.
 * **Verified by**: `spec-change-review`; `realtime_refused`
+* **Shared**: the other threads' cores and the way back to an ordinary thread before the program starts itself again are AbstractX's ([SPEC-LINUX-RT-02]) since 2026-12-27.
 * **Implementation Target**: `src/realtime_setup.cpp`
 
 ### `[SPEC-IR-18]` Packet Counters in the Recording and the Stream

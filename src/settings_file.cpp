@@ -4,14 +4,14 @@
 // waits until the storage has it, and then gives it the old one's name. At every moment one whole file has that name.
 #include "inav_port.h"
 #include "realtime_setup.hpp"
+#include "abstractx/durable_file.hpp"
+#include "realtime.hpp"
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
-#include <sched.h>
 #include <semaphore.h>
 #include <string>
 #include <thread>
@@ -29,41 +29,13 @@ std::atomic<bool> g_failed{false};
 sem_t g_wake;
 std::string g_path;                          // set before the thread starts, never changed after
 
-bool failed(const char* what, const std::string& path) {
-    std::fprintf(stderr, "[SETTINGS] NOT SAVED: %s %s: %s\n", what, path.c_str(), std::strerror(errno));
-    return false;
-}
-std::string folder() {
-    const auto slash = g_path.rfind('/');
-    return slash == std::string::npos ? "." : slash == 0 ? "/" : g_path.substr(0, slash);
-}
 bool write_file(const Copy& c) {
-    const std::string fresh = g_path + ".new";
-    const int fd = open(fresh.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return failed("open", fresh);
-    for (int at = 0; at < c.size;) {
-        const ssize_t n = write(fd, c.data + at, static_cast<size_t>(c.size - at));
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { failed("write", fresh); close(fd); return false; }
-        at += static_cast<int>(n);
-    }
-    if (fsync(fd) != 0) { failed("fsync", fresh); close(fd); return false; }
-    if (close(fd) != 0) return failed("close", fresh);
-    if (rename(fresh.c_str(), g_path.c_str()) != 0) return failed("rename", fresh);
-    const int dir = open(folder().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0) return failed("open", folder());
-    const bool ok = fsync(dir) == 0;                       // the new name is on the storage too
-    if (!ok) failed("fsync", folder());
-    close(dir);
-    return ok;
+    const auto r = abstractx::target::linux_fs::replace_file(g_path.c_str(), c.data, static_cast<size_t>(c.size));
+    if (!r.ok()) std::fprintf(stderr, "[SETTINGS] NOT SAVED: %s for %s: %s\n", r.step, g_path.c_str(), std::strerror(r.error));
+    return r.ok();
 }
 void writer() {
-    if (const uint64_t cores = realtime::other_cores()) {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        for (int i = 0; i < 64; ++i) if (cores >> i & 1) CPU_SET(i, &set);
-        sched_setaffinity(0, sizeof set, &set);
-    }
+    (void)abstractx::target::linux_rt::stay_on_cores(realtime::other_cores());
     for (;;) {
         while (sem_wait(&g_wake) != 0) {}
         if ((g_between.load(std::memory_order_acquire) & kNew) == 0) continue;
@@ -99,7 +71,7 @@ extern "C" int abx_settings_load(const char* path, uint8_t* data, int size) {
 extern "C" void abx_settings_set_aside(void) {
     const std::string aside = g_path + ".unusable";
     if (rename(g_path.c_str(), aside.c_str()) == 0) std::fprintf(stderr, "[SETTINGS] %s can not be used. Kept as %s; starting with INAV's defaults\n", g_path.c_str(), aside.c_str());
-    else failed("rename", g_path);
+    else std::fprintf(stderr, "[SETTINGS] NOT SAVED: rename %s: %s\n", g_path.c_str(), std::strerror(errno));
 }
 extern "C" void abx_settings_save(const uint8_t* data, int size) {
     Copy& c = g_copy[g_flight];
