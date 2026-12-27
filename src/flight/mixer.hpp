@@ -61,7 +61,7 @@ public:
             float motor_mix = (throttle * rules_[i].throttle) +
                               (pid.total_out[0] * rules_[i].roll) +
                               (pid.total_out[1] * rules_[i].pitch) +
-                              (pid.total_out[2] * rules_[i].yaw);
+                              (pid.total_out[2] * yaw_rule(i));
             raw_out[i] = motor_mix;
             if (motor_mix > max_val) max_val = motor_mix;
             if (motor_mix < min_val) min_val = motor_mix;
@@ -75,7 +75,7 @@ public:
             for (size_t i = 0; i < OutputCount; ++i) {
                 float pid_component = (pid.total_out[0] * rules_[i].roll) +
                                       (pid.total_out[1] * rules_[i].pitch) +
-                                      (pid.total_out[2] * rules_[i].yaw);
+                                      (pid.total_out[2] * yaw_rule(i));
                 raw_out[i] = (throttle * rules_[i].throttle) + (pid_component * scale);
             }
             max_val = -1e9f;
@@ -122,6 +122,12 @@ public:
     constexpr const std::array<MixRule, OutputCount>& rules() const noexcept { return rules_; }
 
 private:
+    // INAV's tables give a motor's yaw for a turn to the right, but yaw PID + turns left: INAV negates it
+    // for motors (mixer.c, motorDirectionInverted off) and not for servos. A servo has no throttle.
+    [[nodiscard]] constexpr float yaw_rule(size_t i) const noexcept {
+        return rules_[i].throttle != 0.0f ? -rules_[i].yaw : rules_[i].yaw;
+    }
+
     std::array<MixRule, OutputCount> rules_;
     AirframeType type_{AirframeType::Multirotor};
 };
@@ -129,20 +135,20 @@ private:
 // Comprehensive Airframe Presets (iNav & Betaflight Airframe Suite)
 namespace presets {
 
-    // 1. Quadcopter X (Props In - Standard)
+    // 1. Quadcopter X (Props In - Standard): rotation seen from above
     constexpr std::array<MixRule, 4> QuadX = {{
-        { 1.0f, -1.0f,  1.0f, -1.0f }, // Motor 1: Rear Right (CCW)
-        { 1.0f, -1.0f, -1.0f,  1.0f }, // Motor 2: Front Right (CW)
-        { 1.0f,  1.0f,  1.0f,  1.0f }, // Motor 3: Rear Left (CW)
-        { 1.0f,  1.0f, -1.0f, -1.0f }  // Motor 4: Front Left (CCW)
+        { 1.0f, -1.0f,  1.0f, -1.0f }, // Motor 1: Rear Right (CW)
+        { 1.0f, -1.0f, -1.0f,  1.0f }, // Motor 2: Front Right (CCW)
+        { 1.0f,  1.0f,  1.0f,  1.0f }, // Motor 3: Rear Left (CCW)
+        { 1.0f,  1.0f, -1.0f, -1.0f }  // Motor 4: Front Left (CW)
     }};
 
     // 2. Quadcopter X (Props Out - Reversed Rotation)
     constexpr std::array<MixRule, 4> QuadX_PropsOut = {{
-        { 1.0f, -1.0f,  1.0f,  1.0f }, // Motor 1: Rear Right (CW)
-        { 1.0f, -1.0f, -1.0f, -1.0f }, // Motor 2: Front Right (CCW)
-        { 1.0f,  1.0f,  1.0f, -1.0f }, // Motor 3: Rear Left (CCW)
-        { 1.0f,  1.0f, -1.0f,  1.0f }  // Motor 4: Front Left (CW)
+        { 1.0f, -1.0f,  1.0f,  1.0f }, // Motor 1: Rear Right (CCW)
+        { 1.0f, -1.0f, -1.0f, -1.0f }, // Motor 2: Front Right (CW)
+        { 1.0f,  1.0f,  1.0f, -1.0f }, // Motor 3: Rear Left (CW)
+        { 1.0f,  1.0f, -1.0f,  1.0f }  // Motor 4: Front Left (CCW)
     }};
 
     // 3. Quadcopter Plus (4 Motors)
@@ -188,14 +194,14 @@ namespace presets {
 
     // 8. Octocopter X8 Coaxial (8 Motors)
     constexpr std::array<MixRule, 8> OctoX8 = {{
-        { 1.0f, -1.0f,  1.0f, -1.0f }, // Top Rear Right (CCW)
-        { 1.0f, -1.0f, -1.0f,  1.0f }, // Top Front Right (CW)
-        { 1.0f,  1.0f,  1.0f,  1.0f }, // Top Rear Left (CW)
-        { 1.0f,  1.0f, -1.0f, -1.0f }, // Top Front Left (CCW)
-        { 1.0f, -1.0f,  1.0f,  1.0f }, // Bottom Rear Right (CW)
-        { 1.0f, -1.0f, -1.0f, -1.0f }, // Bottom Front Right (CCW)
-        { 1.0f,  1.0f,  1.0f, -1.0f }, // Bottom Rear Left (CCW)
-        { 1.0f,  1.0f, -1.0f,  1.0f }  // Bottom Front Left (CW)
+        { 1.0f, -1.0f,  1.0f, -1.0f }, // Top Rear Right (CW)
+        { 1.0f, -1.0f, -1.0f,  1.0f }, // Top Front Right (CCW)
+        { 1.0f,  1.0f,  1.0f,  1.0f }, // Top Rear Left (CCW)
+        { 1.0f,  1.0f, -1.0f, -1.0f }, // Top Front Left (CW)
+        { 1.0f, -1.0f,  1.0f,  1.0f }, // Bottom Rear Right (CCW)
+        { 1.0f, -1.0f, -1.0f, -1.0f }, // Bottom Front Right (CW)
+        { 1.0f,  1.0f,  1.0f, -1.0f }, // Bottom Rear Left (CW)
+        { 1.0f,  1.0f, -1.0f,  1.0f }  // Bottom Front Left (CCW)
     }};
 
     // 9. Flat Octocopter (8 Motors)

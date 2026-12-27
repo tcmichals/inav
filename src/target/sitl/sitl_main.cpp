@@ -198,6 +198,7 @@ static coro::Task<void> run_flight_loop() {
 
             // 4. Arming, failsafe, flight mode, rate PID and QuadX mixing. Disarmed: 1000 on all motors.
             const flight::ControlOutput out = g_flight_control.step(in);
+            g_ekf3.set_armed_state(out.armed);
             for (size_t i = 0; i < 4; ++i) {
                 g_hw_sim.set_motor(i, out.motors[i]);
             }

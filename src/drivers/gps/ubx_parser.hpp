@@ -25,6 +25,8 @@
 
 namespace abstractx::drivers::gps {
 
+// @from inav io/gps_ublox.c: gpsNewFrameUBLOX, gpsParseFrameUBLOX, gpsMapFixType | unchecked [SPEC-DRV-02]: reads the receiver's messages
+
 // ---------------------------------------------------------------------------
 // Fletcher-16 Checksum Calculator (UBX standard)
 // ---------------------------------------------------------------------------

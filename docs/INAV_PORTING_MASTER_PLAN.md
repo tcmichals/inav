@@ -1,5 +1,7 @@
 # INAV & Betaflight C++20 Master Porting & Parity Plan
 
+> **Stopped 2026-12-26.** Real INAV replaces the C++ port described here: see [PLAN.md](../PLAN.md). "Complete", "100 %" and "bit-exact" below were never tested against INAV's source.
+
 > **Official Submodule References**:
 > - Upstream INAV: [`external/inav/src/main/`](../external/inav/src/main/) (Synchronized with 9.1 / 10.x `940b9281b` / `bc76329fc`)
 > - Upstream Betaflight: [`external/betaflight/src/main/`](../external/betaflight/src/main/) (Synchronized with `d593400a0`)

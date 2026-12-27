@@ -284,6 +284,14 @@ else()
     add_executable(estimator_engine_test test/test_estimator_engine.cpp ${COMMON_SOURCES})
     add_test(NAME EstimatorEngineTest COMMAND estimator_engine_test)
 
+    # Signs and frames: stick, mixer, simulator, attitude, compass, return to home at every heading
+    add_executable(flight_signs_test test/test_flight_signs.cpp ${COMMON_SOURCES})
+    add_test(NAME FlightSignsTest COMMAND flight_signs_test)
+
+    # Height with a noisy, wrong, silent and returning barometer
+    add_executable(sensor_faults_test test/test_sensor_faults.cpp)
+    add_test(NAME SensorFaultsTest COMMAND sensor_faults_test)
+
     # @impl [SPEC-DRV-02] docs/HARDWARE_DRIVERS.md: the u-blox driver on AbstractX's UART
     add_executable(ublox_gps_test test/test_ublox_gps.cpp)
     add_test(NAME UbloxGpsTest COMMAND ublox_gps_test)

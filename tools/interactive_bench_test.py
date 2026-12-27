@@ -180,10 +180,10 @@ def step_4_motor_check():
     print(" WARNING: REMOVE ALL PROPELLERS BEFORE THIS TEST!\n")
 
     motors = [
-        ("Motor 1 (Rear Right)", "Counter-Clockwise (CCW) [Props-In]"),
-        ("Motor 2 (Front Right)", "Clockwise (CW) [Props-In]"),
-        ("Motor 3 (Rear Left)", "Clockwise (CW) [Props-In]"),
-        ("Motor 4 (Front Left)", "Counter-Clockwise (CCW) [Props-In]")
+        ("Motor 1 (Rear Right)", "Clockwise (CW) [Props-In]"),
+        ("Motor 2 (Front Right)", "Counter-Clockwise (CCW) [Props-In]"),
+        ("Motor 3 (Rear Left)", "Counter-Clockwise (CCW) [Props-In]"),
+        ("Motor 4 (Front Left)", "Clockwise (CW) [Props-In]")
     ]
 
     for m_name, rot_dir in motors:

@@ -13,13 +13,13 @@ cmake --workflow --preset sitl
 # Or from this directory passing the AbstractX path
 cmake -B build -DABSTRACTX_PATH=<path/to/AbstractX> && cmake --build build -j
 
-# Run Submodule Differential Parity Tests (100% bit-exact against C sources)
+# Compare with formulas typed by hand (does not read INAV's source, proves no parity)
 ./submodule_differential_test
 
 # Run All 20 Unit Test Suites
 ./run_unit_tests
 
-# Run Full-Stack 60-Second Flight Mission Parity
+# 60 simulated seconds of the rewritten flight code (does not run INAV)
 ./full_stack_parity_test
 
 # Run Coroutine Scheduler Benchmark

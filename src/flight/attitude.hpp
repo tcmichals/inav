@@ -126,6 +126,7 @@ struct Quaternion {
     }
 
     // Rotate vector from Body Frame to Earth Frame: v_out = q * v * q^-1
+    // Names: INAV's quaternionRotateVectorInv() is this one, its quaternionRotateVector() is rotate_vector_inv()
     [[nodiscard]] Vector3f rotate_vector(const Vector3f& v) const noexcept {
         const Quaternion v_q{0.0f, v.x, v.y, v.z};
         const Quaternion conj = conjugate();
@@ -379,7 +380,7 @@ public:
                 w_mag *= bell_curve((mag_len - 1024.0f) / 1024.0f, INAV_MAX_MAG_NEARNESS);
 
                 // Rotate measured mag vector from Body Frame to Earth Frame
-                Vector3f v_mag = q_.rotate_vector_inv(*mag_bf);
+                Vector3f v_mag = q_.rotate_vector(*mag_bf);
 
                 // Ignore magnetic inclination (drop Z component in EF)
                 v_mag.z = 0.0f;
@@ -395,7 +396,7 @@ public:
                     };
 
                     // Rotate error back into Body Frame
-                    v_mag_err = q_.rotate_vector(v_mag_err_ef);
+                    v_mag_err = q_.rotate_vector_inv(v_mag_err_ef);
                 }
             }
 
@@ -405,7 +406,7 @@ public:
                 Vector3f v_forward{config_.is_multirotor ? 0.0f : 1.0f, 0.0f, config_.is_multirotor ? 1.0f : 0.0f};
 
                 // Rotate forward vector from BF to EF
-                Vector3f v_heading_ef = q_.rotate_vector_inv(v_forward);
+                Vector3f v_heading_ef = q_.rotate_vector(v_forward);
 
                 if (v_cog != nullptr) {
                     v_cog_local = *v_cog;
@@ -430,7 +431,7 @@ public:
                         v_cog_local.x * v_heading_ef.y - v_cog_local.y * v_heading_ef.x
                     };
 
-                    v_cog_err = q_.rotate_vector(v_cog_err_ef);
+                    v_cog_err = q_.rotate_vector_inv(v_cog_err_ef);
                 }
             }
 
@@ -589,7 +590,7 @@ public:
     // -------------------------------------------------------------------------
     [[nodiscard]] Axis3f rotate_body_to_earth(const Axis3f& body_vec) const noexcept {
         const Vector3f b_v{body_vec.roll, body_vec.pitch, body_vec.yaw};
-        Vector3f e_v = q_.rotate_vector_inv(b_v);
+        Vector3f e_v = q_.rotate_vector(b_v);
         // Cleanflight/INAV NEU to NED coordinate conversion
         e_v.y = -e_v.y;
         return Axis3f{e_v.x, e_v.y, e_v.z};
@@ -597,7 +598,7 @@ public:
 
     [[nodiscard]] Axis3f rotate_earth_to_body(const Axis3f& earth_vec) const noexcept {
         Vector3f e_v{earth_vec.roll, -earth_vec.pitch, earth_vec.yaw};
-        Vector3f b_v = q_.rotate_vector(e_v);
+        Vector3f b_v = q_.rotate_vector_inv(e_v);
         return Axis3f{b_v.x, b_v.y, b_v.z};
     }
 

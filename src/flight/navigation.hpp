@@ -76,6 +76,7 @@ struct NavState {
     float vel_x_m_s{0.0f};
     float vel_y_m_s{0.0f};
     float vel_z_m_s{0.0f};
+    float yaw_deg{0.0f};  // heading, clockwise from North
 
     float home_lat{0.0f};
     float home_lon{0.0f};
@@ -87,8 +88,8 @@ struct NavState {
 };
 
 struct NavCommand {
-    float target_pitch_deg{0.0f};
-    float target_roll_deg{0.0f};
+    float target_pitch_deg{0.0f};   // body frame, + is nose down (forward)
+    float target_roll_deg{0.0f};    // body frame, + is right side down
     float target_yaw_rate_deg_s{0.0f};
     uint16_t target_throttle{1500};
     bool request_disarm{false};
@@ -185,6 +186,7 @@ public:
         state_.vel_x_m_s = current_state.vel_x_m_s;
         state_.vel_y_m_s = current_state.vel_y_m_s;
         state_.vel_z_m_s = current_state.vel_z_m_s;
+        state_.yaw_deg = current_state.yaw_deg;
         state_.avg_gyro_dps = current_state.avg_gyro_dps;
         state_.height_valid = current_state.height_valid;
         if (state_.mode != current_state.mode) {
@@ -375,11 +377,16 @@ private:
         const float v_err_n = v_des_n - state_.vel_x_m_s;
         const float v_err_e = v_des_e - state_.vel_y_m_s;
 
-        // Convert velocity error to Pitch and Roll tilt angles
-        // Pitch tilts forward (+North = -Pitch)
-        // Roll tilts right (+East = +Roll)
-        cmd.target_pitch_deg = std::clamp(-v_err_n * config_.vel_p_gain, -config_.max_tilt_angle_deg, config_.max_tilt_angle_deg);
-        cmd.target_roll_deg  = std::clamp( v_err_e * config_.vel_p_gain, -config_.max_tilt_angle_deg, config_.max_tilt_angle_deg);
+        // From North/East to the vehicle's forward/right, as INAV (navigation_multicopter.c)
+        const float yaw_rad = state_.yaw_deg * 0.017453292519943295f;
+        const float cos_yaw = std::cos(yaw_rad);
+        const float sin_yaw = std::sin(yaw_rad);
+        const float forward = v_err_n * cos_yaw + v_err_e * sin_yaw;
+        const float right = -v_err_n * sin_yaw + v_err_e * cos_yaw;
+
+        // Pitch + is nose down: forward. Roll + is right side down: right.
+        cmd.target_pitch_deg = std::clamp(forward * config_.vel_p_gain, -config_.max_tilt_angle_deg, config_.max_tilt_angle_deg);
+        cmd.target_roll_deg  = std::clamp(right * config_.vel_p_gain, -config_.max_tilt_angle_deg, config_.max_tilt_angle_deg);
 
         return cmd;
     }

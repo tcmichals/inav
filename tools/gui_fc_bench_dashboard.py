@@ -531,10 +531,10 @@ def render_world_class_3d_viewport(draw_list, pos, size):
     polygons.append(Polygon3D(cam_pod, imgui.ImVec4(1.0, 0.55, 0.05, 1.0)))
 
     motor_coords = [
-        (+0.95, -0.95, 0.0, -1, "M1"), # Rear-Right (White)
-        (+0.95, +0.95, 0.0, +1, "M2"), # Front-Right (Orange)
-        (-0.95, -0.95, 0.0, +1, "M3"), # Rear-Left (White)
-        (-0.95, +0.95, 0.0, -1, "M4")  # Front-Left (Orange)
+        (+0.95, -0.95, 0.0, +1, "M1"), # Rear-Right (White)
+        (+0.95, +0.95, 0.0, -1, "M2"), # Front-Right (Orange)
+        (-0.95, -0.95, 0.0, -1, "M3"), # Rear-Left (White)
+        (-0.95, +0.95, 0.0, +1, "M4")  # Front-Left (Orange)
     ]
 
 
@@ -823,7 +823,7 @@ def gui_render():
             for i in range(4):
                 pwm = g_state.motor_pwm[i]
                 norm = (pwm - 1000.0) / 1000.0
-                m_names = ["M1 (Rear-R CCW)", "M2 (Front-R CW)", "M3 (Rear-L CW)", "M4 (Front-L CCW)"]
+                m_names = ["M1 (Rear-R CW)", "M2 (Front-R CCW)", "M3 (Rear-L CCW)", "M4 (Front-L CW)"]
                 imgui.text(f"{m_names[i]:18s}: {pwm:4d} us")
                 imgui.same_line()
                 imgui.progress_bar(norm, imgui.ImVec2(220, 0), f"{norm*100:.0f}%")

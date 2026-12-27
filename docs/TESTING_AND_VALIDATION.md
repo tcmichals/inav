@@ -1,5 +1,7 @@
 # Automated Testing, Validation & Hardware Verification Specification
 
+> **Stopped 2026-12-26.** Real INAV replaces the C++ port described here: see [PLAN.md](../PLAN.md). "Complete", "100 %" and "bit-exact" below were never tested against INAV's source.
+
 ## 1. Unified Validation Pipeline
 
 To verify flight code integrity, memory safety, protocol parsing, and hardware waveforms, run the master automated validation pipeline:

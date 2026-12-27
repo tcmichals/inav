@@ -32,6 +32,9 @@ struct DrdyStream {
 };
 
 // @impl [SPEC-DRV-01] docs/HARDWARE_DRIVERS.md
+// @from inav drivers/accgyro/accgyro_icm42605.c: icm42605AccAndGyroInit | different [SPEC-DRV-01]: same registers, order, values and delays; a soft reset comes first
+// @from inav drivers/accgyro/accgyro_icm42605.c: icm42605AccRead, icm42605GyroRead | different [SPEC-DRV-01]: one read for temperature, acc and gyro, so they belong to the same moment
+// @from inav drivers/accgyro/accgyro_icm42605.c: icm42605DeviceDetect | unchecked [SPEC-DRV-01]: finds the chip; ours asks once
 // Register access is SPI bridge TLPs (ASP_ADDR_SPI_BASE), which every target's IoEngine (Linux,
 // Pico 2 W, E906) and the SITL plugin answer; samples are an auto-DMA stream armed with DMA_CFG,
 // one DMA_STREAM TLP per DRDY edge.

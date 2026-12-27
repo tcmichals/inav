@@ -1,5 +1,7 @@
 # Flight Dynamics, Filtering & State Estimation Specification
 
+> **Stopped 2026-12-26.** Real INAV replaces the C++ port described here: see [PLAN.md](../PLAN.md). "Complete", "100 %" and "bit-exact" below were never tested against INAV's source.
+
 ## 1. Sensor Filtering Pipeline
 
 To prevent motor overheating and frame resonance amplification, raw high-frequency gyro data (1kHz–8kHz) passes through a multi-stage, zero-allocation filtering pipeline ([`src/flight/filter.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/flight/filter.hpp), [`src/flight/kalman.hpp`](file:///home/tcmichals/ssdData/projects/home/inav/src/flight/kalman.hpp)):

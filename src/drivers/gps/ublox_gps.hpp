@@ -29,6 +29,7 @@ struct UbloxConfig {
 };
 
 // @impl [SPEC-DRV-02] docs/HARDWARE_DRIVERS.md
+// @from inav io/gps_ublox.c: gpsConfigure, gpsProtocolStateThread | unchecked [SPEC-DRV-02]: receiver set-up and restart after silence
 class UbloxGps {
 public:
     enum class State : uint8_t { Idle, Initializing, Receiving, LostCommunication, NoUart };

@@ -40,8 +40,12 @@ public:
         ahrs_.reset();
         pos_estimator_.reset();
         last_update_ns_ = 0;
+        running_s_ = 0.0f;
         cached_state_ = EkfState{};
     }
+
+    // The control step's result: armed, or 20 s after the start, the attitude leaves its 10x start-up gain
+    void set_armed_state(bool is_armed) noexcept { ahrs_.set_armed_state(is_armed); }
 
     template <typename SampleType>
     void predict_imu(const SampleType& sample) noexcept {
@@ -58,6 +62,8 @@ public:
         Axis3f gyro_dps{sample.gyro_deg_s[0], sample.gyro_deg_s[1], sample.gyro_deg_s[2]};
 
         // 1. Update Mahony AHRS Attitude
+        if (running_s_ < 60.0f) running_s_ += dt_s;   // stops counting well after the 20 s
+        ahrs_.update_boot_time(static_cast<uint32_t>(running_s_ * 1000.0f));
         cached_state_.attitude = ahrs_.update(accel_g, gyro_dps, dt_s);
 
         // 2. Update Inertial Position Estimator
@@ -93,6 +99,7 @@ private:
     MahonyAhrs ahrs_{};
     InertialPosEstimator pos_estimator_{};
     uint64_t last_update_ns_{0};
+    float running_s_{0.0f};
     EkfState cached_state_{};
 };
 

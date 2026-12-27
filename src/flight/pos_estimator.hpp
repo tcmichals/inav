@@ -58,10 +58,14 @@ struct EstimatorState {
 };
 
 struct EstimatorConfig {
-    // Barometer Fusion Weights (INAV defaults)
-    float w_z_baro_pos{0.35f};      // Altitude innovation weight
-    float w_z_baro_vel{0.15f};      // Vertical velocity innovation weight
-    float w_z_baro_bias{0.02f};     // Accelerometer Z-bias learning rate
+    // Barometer weights, per second: INAV's defaults and formulas (navigation_pos_estimator.c)
+    float w_z_baro_pos{0.35f};      // inav_w_z_baro_p
+    float w_z_baro_vel{0.35f};      // inav_w_z_baro_v
+    float baro_timeout_s{0.2f};     // INAV_BARO_TIMEOUT_MS
+    float baro_average_hz{1.0f};    // INAV_BARO_AVERAGE_HZ
+    // Not in INAV: a reading this far from the one before is not used, unless the next ones agree with it
+    float max_baro_jump_m{10.0f};
+    uint8_t baro_reaccept_readings{5};
 
     // GPS weights, per second: INAV's defaults and formulas (navigation_pos_estimator.c)
     float w_xy_gps_pos{1.0f};       // inav_w_xy_gps_p
@@ -98,6 +102,14 @@ public:
         state_ = EstimatorState{};
         baro_ground_alt_m_ = 0.0f;
         baro_calibrated_ = false;
+        baro_filter_set_ = false;
+        baro_filtered_m_ = 0.0f;
+        baro_last_m_ = 0.0f;
+        baro_rejected_m_ = 0.0f;
+        baro_rejected_count_ = 0u;
+        baro_accepted_count_ = 0u;
+        baro_age_s_ = 0.0f;
+        gps_ground_alt_m_ = 0.0f;
         gps_ground_set_ = false;
         gps_age_s_ = 0.0f;
         gps_dt_s_ = 0.0f;
@@ -154,6 +166,8 @@ public:
         gps_age_s_ += dt_s;
         gps_height_age_s_ += dt_s;
         if (gps_age_s_ > config_.gps_timeout_s) state_.gps_healthy = false;
+        baro_age_s_ += dt_s;
+        if (baro_age_s_ > config_.baro_timeout_s) state_.baro_healthy = false;
         state_.height_healthy = state_.baro_healthy || (gps_ground_set_ && gps_height_age_s_ <= config_.gps_timeout_s);
     }
 
@@ -163,29 +177,57 @@ public:
     // 2. Barometer Altitude Correction Step (50Hz – 100Hz)
     // -------------------------------------------------------------------------
     void correct_baro(float raw_baro_alt_m) noexcept {
+        if (!std::isfinite(raw_baro_alt_m)) return;
+
         if (!baro_calibrated_) {
-            baro_ground_alt_m_ = raw_baro_alt_m;
-            baro_calibrated_ = true;
-            state_.baro_healthy = true;
+            seat_baro_ground(raw_baro_alt_m);
             return;
         }
 
-        // Relative altitude above ground (Z is Down in NED, so height is -pos_d_m)
-        const float relative_baro_alt = raw_baro_alt_m - baro_ground_alt_m_;
-        const float estimated_height = -state_.pos_d_m;
+        if (std::fabs(raw_baro_alt_m - baro_last_m_) > config_.max_baro_jump_m) {
+            // One bad reading is dropped. Readings that agree with each other are the truth: the sensor was
+            // silent while the vehicle moved, or the reading before them was the bad one.
+            const bool consistent = baro_rejected_count_ > 0u &&
+                                    std::fabs(raw_baro_alt_m - baro_rejected_m_) <= config_.max_baro_jump_m;
+            baro_rejected_count_ = consistent ? static_cast<uint8_t>(baro_rejected_count_ + 1u) : uint8_t{1u};
+            baro_rejected_m_ = raw_baro_alt_m;
+            if (baro_rejected_count_ < config_.baro_reaccept_readings) return;
+            if (baro_accepted_count_ < 2u) {
+                seat_baro_ground(raw_baro_alt_m);   // the very first reading was the bad one
+                return;
+            }
+            baro_filter_set_ = false;
+        }
 
-        // Innovation residual
-        const float innov_alt = relative_baro_alt - estimated_height;
+        const float altitude = raw_baro_alt_m - baro_ground_alt_m_;
+        const float baro_dt_s = baro_age_s_;
+        baro_last_m_ = raw_baro_alt_m;
+        baro_rejected_count_ = 0u;
+        baro_age_s_ = 0.0f;
+        if (baro_accepted_count_ < 2u) ++baro_accepted_count_;
 
-        // Apply complementary correction to Down position and velocity
-        state_.pos_d_m -= config_.w_z_baro_pos * innov_alt;
-        state_.vel_d_m_s -= config_.w_z_baro_vel * innov_alt;
-
-        // Track continuous accelerometer Z bias
-        state_.bias_acc_z += config_.w_z_baro_bias * innov_alt;
-        state_.bias_acc_z = std::clamp(state_.bias_acc_z, -1.5f, 1.5f); // Bias safety limit (m/s^2)
-
+        if (!state_.height_healthy) {
+            // Nothing held the height meanwhile, so the estimate has drifted: take the barometer's
+            state_.pos_d_m = -altitude;
+            state_.vel_d_m_s = 0.0f;
+        }
         state_.baro_healthy = true;
+        state_.height_healthy = true;
+
+        if (!baro_filter_set_ || baro_dt_s > config_.baro_timeout_s) {
+            baro_filtered_m_ = altitude;    // no rate from one reading
+            baro_filter_set_ = true;
+            return;
+        }
+        if (baro_dt_s <= 0.0f) return;      // two readings with no IMU sample between them
+
+        // INAV: the filtered height, its rate, and both corrections scaled by the time between readings
+        const float previous = baro_filtered_m_;
+        const float rc = 1.0f / (2.0f * 3.14159265f * config_.baro_average_hz);
+        baro_filtered_m_ += (altitude - baro_filtered_m_) * (baro_dt_s / (rc + baro_dt_s));
+        const float climb_m_s = (baro_filtered_m_ - previous) / baro_dt_s;
+        correct_axis(-baro_filtered_m_ - state_.pos_d_m, -climb_m_s - state_.vel_d_m_s, config_.w_z_baro_pos,
+                     config_.w_z_baro_vel, baro_dt_s, state_.pos_d_m, state_.vel_d_m_s, state_.bias_acc_z);
     }
 
     // -------------------------------------------------------------------------
@@ -269,18 +311,26 @@ public:
         state_.gps_glitch_detected = false;
         accept_fix();
 
-        correct_axis(pos_diff_n, vel_n_m_s - state_.vel_n_m_s, config_.w_xy_gps_pos, config_.w_xy_gps_vel,
+        correct_axis(pos_diff_n, vel_n_m_s - state_.vel_n_m_s, config_.w_xy_gps_pos, config_.w_xy_gps_vel, gps_dt_s_,
                      state_.pos_n_m, state_.vel_n_m_s, state_.bias_acc_x);
-        correct_axis(pos_diff_e, vel_e_m_s - state_.vel_e_m_s, config_.w_xy_gps_pos, config_.w_xy_gps_vel,
+        correct_axis(pos_diff_e, vel_e_m_s - state_.vel_e_m_s, config_.w_xy_gps_pos, config_.w_xy_gps_vel, gps_dt_s_,
                      state_.pos_e_m, state_.vel_e_m_s, state_.bias_acc_y);
     }
 
-    // Height and vertical speed from GPS, for a vehicle without a barometer. Call it after
+    // Height and vertical speed from GPS, without a barometer or while it is silent. Call it after
     // correct_gps() with the same fix: a fix that was refused there is not used here.
+    // While the barometer works it only learns the GPS height of the ground, so that the change to GPS is smooth.
     void correct_gps_height(float alt_msl_m, float vel_d_m_s, float epv_m) noexcept {
         if (!(epv_m < config_.max_eph_epv_m)) return;
-        if (state_.baro_healthy || !state_.gps_healthy || state_.gps_glitch_detected) return;
+        if (!std::isfinite(alt_msl_m) || !std::isfinite(vel_d_m_s)) return;
+        if (!state_.gps_healthy || state_.gps_glitch_detected) return;
         gps_height_age_s_ = 0.0f;
+        if (state_.baro_healthy) {
+            const float ground = alt_msl_m + state_.pos_d_m;
+            gps_ground_alt_m_ = gps_ground_set_ ? gps_ground_alt_m_ + 0.1f * (ground - gps_ground_alt_m_) : ground;
+            gps_ground_set_ = true;
+            return;
+        }
         if (!gps_ground_set_) {
             // First fix: this height is zero, and the estimate is set to GPS (EST_Z_VALID not set in INAV)
             gps_ground_alt_m_ = alt_msl_m;
@@ -290,7 +340,7 @@ public:
             return;
         }
         correct_axis(-(alt_msl_m - gps_ground_alt_m_) - state_.pos_d_m, vel_d_m_s - state_.vel_d_m_s,
-                     config_.w_z_gps_pos, config_.w_z_gps_vel, state_.pos_d_m, state_.vel_d_m_s, state_.bias_acc_z);
+                     config_.w_z_gps_pos, config_.w_z_gps_vel, gps_dt_s_, state_.pos_d_m, state_.vel_d_m_s, state_.bias_acc_z);
     }
 
     [[nodiscard]] const EstimatorState& state() const noexcept { return state_; }
@@ -308,12 +358,31 @@ private:
         gps_age_s_ = 0.0f;
     }
 
-    // One axis of INAV's GPS correction. INAV adds its bias to the acceleration, here it is
+    void seat_baro_ground(float raw_baro_alt_m) noexcept {
+        // The ground is where the estimate is zero. With a height from GPS the estimate stays as it is.
+        if (!state_.height_healthy) {
+            state_.pos_d_m = 0.0f;
+            state_.vel_d_m_s = 0.0f;
+        }
+        baro_ground_alt_m_ = raw_baro_alt_m + state_.pos_d_m;
+        baro_last_m_ = raw_baro_alt_m;
+        baro_filtered_m_ = -state_.pos_d_m;
+        baro_filter_set_ = true;
+        baro_rejected_count_ = 0u;
+        baro_accepted_count_ = 1u;
+        baro_age_s_ = 0.0f;
+        baro_calibrated_ = true;
+        state_.baro_healthy = true;
+        state_.height_healthy = true;
+    }
+
+    // One axis of INAV's GPS or barometer correction. INAV adds its bias to the acceleration, here it is
     // subtracted, so the sign is the other way round.
-    void correct_axis(float pos_res, float vel_res, float w_p, float w_v, float& pos, float& vel, float& bias) const noexcept {
-        pos += pos_res * w_p * gps_dt_s_;
-        vel += vel_res * w_v * gps_dt_s_;
-        const float corr = gps_dt_s_ * (pos_res * w_p * w_p + vel_res * w_v * w_v);
+    void correct_axis(float pos_res, float vel_res, float w_p, float w_v, float dt_s,
+                      float& pos, float& vel, float& bias) const noexcept {
+        pos += pos_res * w_p * dt_s;
+        vel += vel_res * w_v * dt_s;
+        const float corr = dt_s * (pos_res * w_p * w_p + vel_res * w_v * w_v);
         bias = std::clamp(bias - corr * config_.w_acc_bias, -kMaxAccBias, kMaxAccBias);
     }
 
@@ -322,6 +391,13 @@ private:
 
     float baro_ground_alt_m_{0.0f};
     bool baro_calibrated_{false};
+    bool baro_filter_set_{false};
+    float baro_filtered_m_{0.0f};       // above the ground
+    float baro_last_m_{0.0f};           // the last reading that was used
+    float baro_rejected_m_{0.0f};
+    uint8_t baro_rejected_count_{0};
+    uint8_t baro_accepted_count_{0};    // counts to 2
+    float baro_age_s_{0.0f};
     float gps_ground_alt_m_{0.0f};
     bool gps_ground_set_{false};
     float gps_age_s_{0.0f};         // since the last accepted fix

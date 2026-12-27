@@ -231,10 +231,10 @@ int main() {
         static sitl::HardwareSimulator sim{};
         const auto board = target::common::imu_board(ConfigRegistry::get().sensor);
         sim.use_chip_model(board.dev.bus_id, board.dev.cs);
-        sim.set_motor(0, 1600);   // rear right and front right faster: +roll
-        sim.set_motor(1, 1600);
-        sim.set_motor(2, 1400);
-        sim.set_motor(3, 1400);
+        sim.set_motor(0, 1400);
+        sim.set_motor(1, 1400);
+        sim.set_motor(2, 1600);   // rear left and front left faster: +roll
+        sim.set_motor(3, 1600);
         static Icm42688p sitl_imu{io, board.dev, target::common::imu_config(ConfigRegistry::get().sensor)};
 
         static int samples = 0;

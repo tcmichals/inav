@@ -5,6 +5,7 @@
  * `tcmichals/inav` - Comprehensive CppuTest / C++20 Unit Test Runner
  */
 
+#include <algorithm>
 #include <thread>
 #include "coroutine_task.hpp"
 #include "flight_engine_template.hpp"
@@ -684,10 +685,10 @@ void test_mahony_ahrs_and_pos_estimator() {
     estimator.correct_baro(100.0f); // 100m MSL ground
     assert(estimator.altitude_m() == 0.0f);
 
-    // Drone climbs to 150m (50m relative)
-    for (int i = 0; i < 100; ++i) {
+    // Drone climbs to 150m (50m relative) at 5 m/s, then holds. A jump of 50 m between two readings is refused as a bad one.
+    for (int i = 0; i < 2500; ++i) {
         estimator.predict_imu(level_accel, ahrs, 0.01f);
-        estimator.correct_baro(150.0f);
+        estimator.correct_baro(100.0f + std::min(50.0f, 0.05f * static_cast<float>(i)));
     }
     assert(estimator.altitude_m() > 40.0f && estimator.altitude_m() < 55.0f);
 
@@ -798,7 +799,7 @@ void test_production_navigation_and_failsafe() {
     cur_state.pos_z_m = -25.0f; // 25m height
 
     auto cmd1 = nav.update(cur_state, 0.02f);
-    assert(cmd1.target_pitch_deg < 0.0f); // Pitch forward towards North
+    assert(cmd1.target_pitch_deg > 0.0f); // Nose down, forward towards North
 
     // Drone arrives within 1.0m of WP1
     cur_state.pos_x_m = 49.5f;

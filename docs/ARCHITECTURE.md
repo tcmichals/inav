@@ -1,5 +1,7 @@
 # `inav-abstractx` Architecture Specification
 
+> This describes the C++ version that stopped on 2026-12-26. The architecture of the program that replaces it is in that program's `docs/ARCHITECTURE.md`.
+
 ## 1. System Overview & Core Principles
 
 `inav-abstractx` is a zero-allocation, platform-agnostic C++20 flight control framework. It decouples flight dynamics, sensor fusion, and navigation algorithms from underlying microcontroller hardware using a standardized 64-byte virtual bus.

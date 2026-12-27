@@ -31,10 +31,10 @@
 ### 1.4 Motor Spin Direction & DShot Protocol Check (PROPELLERS OFF!)
 - [ ] Connect flight battery with smoke stopper / current limiter.
 - [ ] In Configurator Motors tab: Check "I understand the risks".
-- [ ] Spin Motor 1 (Rear Right) slowly: Confirm rotation direction (**Props-In: CCW** / **Props-Out: CW**).
-- [ ] Spin Motor 2 (Front Right) slowly: Confirm rotation direction (**Props-In: CW** / **Props-Out: CCW**).
-- [ ] Spin Motor 3 (Rear Left) slowly: Confirm rotation direction (**Props-In: CW** / **Props-Out: CCW**).
-- [ ] Spin Motor 4 (Front Left) slowly: Confirm rotation direction (**Props-In: CCW** / **Props-Out: CW**).
+- [ ] Spin Motor 1 (Rear Right) slowly: Confirm rotation direction (**Props-In: CW** / **Props-Out: CCW**).
+- [ ] Spin Motor 2 (Front Right) slowly: Confirm rotation direction (**Props-In: CCW** / **Props-Out: CW**).
+- [ ] Spin Motor 3 (Rear Left) slowly: Confirm rotation direction (**Props-In: CCW** / **Props-Out: CW**).
+- [ ] Spin Motor 4 (Front Left) slowly: Confirm rotation direction (**Props-In: CW** / **Props-Out: CCW**).
 
 ### 1.5 Failsafe & Disarm Test (PROPELLERS OFF!)
 - [ ] Arm the aircraft on the bench at idle throttle.

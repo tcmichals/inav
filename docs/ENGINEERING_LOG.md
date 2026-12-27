@@ -759,3 +759,46 @@ This engineering log records design decisions, hardware trade-offs, architectura
 - **Two AbstractX bugs fixed on the way** (its log has the details): the link could replay old samples, and a compass cut off in the middle of a byte stayed lost until the next power cycle.
 - **Still the default**: `rpmsg`. `shm` needs the driver and the new device-tree overlay.
 - **Not Verified**: the reason both links are about 0.5 ms late when the board is idle; more than a few minutes at a time; flight.
+
+---
+
+### [2026-12-26] Seven Sign and Frame Faults Between the Stick and the Vehicle
+- **Category**: `bugfix`
+- **Found by**: a code review of `src/`; every fault was reproduced by running the code. The 15 existing tests passed with all of them, and four held a wrong sign (`test_main.cpp`, `test_submodule_differential.cpp`, `test_estimator_engine.cpp` case 9, `test_icm42688p.cpp` case 7).
+- **Faults and fixes**:
+  1. The attitude's 10x start-up gain never ended: nobody told the AHRS that the vehicle was armed or how long it ran. A true 20 deg roll in a coordinated turn read 2.6 deg after 1 s, now 16.1. `FlightEngine` and `Ekf3Filter` pass both on.
+  2. Body to earth and earth to body were swapped for the accelerometer, compass and course. INAV's `quaternionRotateVectorInv()` is this port's `rotate_vector()`; the calls had been carried over by name.
+  3. Yaw stick right turned left. Negated in rate and angle mode, as INAV and Betaflight.
+  4. Navigation pitched away from a target in the north or south.
+  5. Navigation used North/East as roll/pitch whatever the heading. It now rotates by the heading, as `navigation_multicopter.c`.
+  6. The mixer used INAV's tables without INAV's yaw negation for motors, so the motors had to turn opposite to INAV's standard. **Hardware**: with props in, motor 1 (rear right) and 4 (front left) turn clockwise, 2 and 3 counter-clockwise. Checklist, bench tools and Studio labels changed too. Servos are not negated, as INAV.
+  7. The simulator's roll, pitch and yaw torque were reversed against real motors: a 0.1 s roll pulse flipped the vehicle.
+- **Files Modified**: `attitude.hpp`, `ekf3.hpp`, `flight_control.hpp`, `flight_engine_template.hpp`, `mixer.hpp`, `navigation.hpp` (`src/flight/`), `hardware_simulator.hpp`, `sitl_main.cpp` (`src/target/sitl/`), tests, checklist, tools.
+- **Verification Evidence**: new `test/test_flight_signs.cpp`, 9 cases; each fails on the old code. It flies return to home in the simulator from 4 sides at 4 headings.
+- **Not Verified**: any board; motor output; a real airframe. Return to home uses the heading without checking that a compass or course has set it. A coordinated turn still pulls the attitude slowly towards level, because `FlightEngine` gives the AHRS no GPS speed (INAV compensates with it).
+
+---
+
+### [2026-12-26] INAV's Own Code Replaces the Port; AbstractX Replaces Its Scheduler
+- **Category**: `decision` (owner)
+- **Cause**: `src/flight` compiles no INAV source. After the seven sign faults, four more reviews gave about 55 further findings. `submodule_differential_test` and `full_stack_parity_test` compare with formulas typed by hand, so "100 % bit-exact" was never shown.
+- **Decision**: INAV 9.1.1 (`940b9281`) is built from its own source. AbstractX takes the place of `scheduler/scheduler.c` and of INAV's polling. Betaflight features come in as single patches. `src/flight` is frozen.
+- **Linker section**: INAV keeps its settings table in `.pg_registry`. `config_registry.hpp` avoided that with one plain struct, but the real INAV needs the section again; its own `target/link/sitl.ld` provides it on Linux. This is not the `.init_array` fault fixed in AbstractX's `e906_ddr.ld` in October, where C++ constructors did not run.
+- **Verification Evidence**: unmodified INAV built for x86-64 and AArch64; on x86-64 it answered 4 of 4 MSP checks, wrote `eeprom.bin`, and kept `mc_p_pitch = 47` after a restart. The section is in the x86-64 file, 3,968 bytes.
+- **Changed**: `PLAN.md`, `TODO.md`, `.agents/AGENTS.md`, `CLAUDE.md`, `README.md`; a notice on seven older documents.
+- **Barometer in the frozen code**: `pos_estimator.hpp` got INAV's formulas, a 0.2 s timeout and a jump check before the decision. `test_sensor_faults` passes (5 cases); the full test run was not repeated.
+- **Not Verified**: INAV under AbstractX's scheduler (not written); the AArch64 build on the board; flight.
+
+---
+
+### [2026-12-27] Origin Marks in the Drivers That Stay
+- **Category**: `documentation`
+- **Changed**: `icm42688p.hpp`, `hmc5883l.hpp`, `ublox_gps.hpp`, `ubx_parser.hpp` carry `// @from` lines: which INAV or Betaflight function the code comes from, whether it differs, why, and the requirement. No code changed by it.
+- **Notice**: `docs/ARCHITECTURE.md` says at the top that it describes the stopped version.
+- **Where the work goes on**: INAV's own code runs under AbstractX in a separate program. The chip drivers and the E902 program stay here.
+
+### [2026-12-27] Two Tests Still Expected the Old Barometer Weights
+- **Category**: `process-gap`
+- **Seen**: `UnitTests` and `EstimatorEngineTest` fail. The barometer change of 2026-12-26 was logged with "the full test run was not repeated"; this is what it would have shown.
+- **Cause**: the tests held the old weights, 0.35 per reading in place of INAV's 0.35 per second. One also let the barometer jump 50 m between two readings, which the new code refuses on purpose.
+- **Fix**: the climb is compared with 3.642 m, calculated from INAV's formulas apart from this code (ours: 3.641). The other test climbs at 5 m/s.

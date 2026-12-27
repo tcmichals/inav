@@ -157,6 +157,7 @@ public:
             nav_state.vel_z_m_s = in.vel_ned_m_s[2];
             nav_state.avg_gyro_dps = average_abs_gyro(in.gyro_dps.roll, in.gyro_dps.pitch, in.gyro_dps.yaw);
             nav_state.height_valid = in.height_ok;
+            nav_state.yaw_deg = in.attitude.yaw_deg;
             nav_state.mode = nav_mode_;
             nav_state.home_set = home_set_;
 
@@ -185,9 +186,10 @@ public:
         } else if (mode_ch >= 1300) {
             // Flight Mode: Angle Mode (Self-Leveling / Stabilized)
             // Stick mapping: 1000..2000 us (center 1500) -> +-45 deg target roll/pitch, +-200 deg/s yaw
+            // Yaw is negated as in INAV and Betaflight: stick right is a negative rate, gyro z + turns left
             const float target_roll_deg  = (static_cast<float>(rc[kChRoll]) - 1500.0f) * (45.0f / 500.0f);
             const float target_pitch_deg = (static_cast<float>(rc[kChPitch]) - 1500.0f) * (45.0f / 500.0f);
-            const float target_yaw_dps   = (static_cast<float>(rc[kChYaw]) - 1500.0f) * (200.0f / 500.0f);
+            const float target_yaw_dps   = -(static_cast<float>(rc[kChYaw]) - 1500.0f) * (200.0f / 500.0f);
             target_rates = pid_.calculate_angle_mode_rates(
                 Axis3f{target_roll_deg, target_pitch_deg, 0.0f}, attitude_deg, target_yaw_dps);
         } else {
@@ -195,7 +197,7 @@ public:
             target_rates = Axis3f{
                 (static_cast<float>(rc[kChRoll]) - 1500.0f) * (400.0f / 500.0f),
                 (static_cast<float>(rc[kChPitch]) - 1500.0f) * (400.0f / 500.0f),
-                (static_cast<float>(rc[kChYaw]) - 1500.0f) * (300.0f / 500.0f)
+                -(static_cast<float>(rc[kChYaw]) - 1500.0f) * (300.0f / 500.0f)
             };
         }
         out.rate_setpoint_dps = target_rates;

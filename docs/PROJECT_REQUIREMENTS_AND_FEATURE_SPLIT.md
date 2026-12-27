@@ -1,4 +1,7 @@
 # Project Requirements & Feature Synthesis Specification
+
+> **Stopped 2026-12-26.** Real INAV replaces the C++ port described here: see [PLAN.md](../PLAN.md). "Complete", "100 %" and "bit-exact" below were never tested against INAV's source.
+
 ## Merging iNav Navigation & Betaflight Acro Dynamics
 
 ## 1. Project Mission & Core Requirements

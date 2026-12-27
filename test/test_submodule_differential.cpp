@@ -188,7 +188,7 @@ void test_inav_navigation_s_curve_differential() {
     state.mode = flight::NavMode::ReturnToHome;
 
     auto cmd = nav.update(state, 0.02f);
-    assert(cmd.target_pitch_deg > 0.0f); // Tilts to produce Southward velocity back to home
+    assert(cmd.target_pitch_deg < 0.0f); // Nose up to produce Southward velocity back to home
 
     std::cout << "100% BIT-EXACT MATCH!\n";
 }

@@ -603,7 +603,7 @@ class InavConfiguratorPlugin(AbstractXStudioPlugin):
 
         imgui.separator()
         imgui.text_colored(imgui.ImVec4(0.0, 0.85, 1.0, 1.0), "Actuator Demands (DShot600 M1..M4):")
-        m_labels = ["M1 (Rear-R CCW)", "M2 (Front-R CW)", "M3 (Rear-L CW)", "M4 (Front-L CCW)"]
+        m_labels = ["M1 (Rear-R CW)", "M2 (Front-R CCW)", "M3 (Rear-L CCW)", "M4 (Front-L CW)"]
         for i in range(4):
             pwm = st.motor_pwm[i]
             norm = max(0.0, min(1.0, (pwm - 1000.0) / 1000.0))

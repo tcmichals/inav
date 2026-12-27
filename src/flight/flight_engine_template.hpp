@@ -223,6 +223,9 @@ public:
                 // 3. INAV AHRS IMU State Estimation with Mag Fusion (INAV imu.c)
                 Vector3f accel_v{accel_g.roll, accel_g.pitch, accel_g.yaw};
                 Vector3f gyro_v{notch_filtered_gyro.roll, notch_filtered_gyro.pitch, notch_filtered_gyro.yaw};
+                // As INAV: the 10x start-up gain only while disarmed and within 20 s of the start
+                ahrs_imu_.set_armed_state(output_.armed);
+                ahrs_imu_.update_boot_time(static_cast<uint32_t>(now_ns_ / 1000000u));
                 auto attitude = ahrs_imu_.update(
                     accel_v,
                     gyro_v,

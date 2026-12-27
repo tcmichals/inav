@@ -4,6 +4,34 @@
 
 ---
 
+## 0. Current Work (2026-12-26)
+
+INAV's own code flies, and AbstractX replaces its looping: [PLAN.md](PLAN.md). This section comes first. Items further down that port, complete or tune the rewritten flight code are **stopped**, and their check marks say only that code was written, not that it matches INAV.
+
+### Stage 1: in the simulator
+- [ ] New project folder with the pinned INAV source, the patch list, and the check that fails the build on any other difference.
+- [ ] INAV's build without `scheduler/scheduler.c`; an AbstractX version of the functions in `scheduler/scheduler.h`.
+- [ ] Sensor, RC and motor packets to and from INAV, as the table in `[SPEC-FLIGHT-17]`.
+- [ ] Simulator with horizontal movement, wind and sensor noise, on a simulated clock so that runs repeat exactly.
+- [ ] Flights: arm, hover, turn, position hold, return home, RC loss.
+- [ ] Tests for each sensor: direction, scale, data loss.
+- [ ] The same flight with INAV's own scheduler, compared.
+- [ ] Read every `SITL_BUILD` in the pinned INAV and list what an aircraft needs back. Known: dynamic notch filters, compass calibration check, motor output.
+
+### Stage 2 and 3: found in review, needed whichever flight code runs
+- [ ] E902 sends RC packets. There is no barometer.
+- [ ] Motor commands Linux to E902 to FPGA: throttle 0 or 48..2047 at `0x40000210 + 4*i`, enable mask at `0x40000204`.
+- [ ] Use the error flags in the upper half of the FPGA's RC words (`0x40000304` to `0x40000318`).
+- [ ] GPS packets carry their timestamp (`gps_tlp.hpp` drops it).
+- [ ] Set `failsafe_throttle` just below hover throttle: without a barometer, INAV's default stops the motors when RC and GPS are both lost.
+- [ ] The ICM-42688-P driver selects bank 0 before it reads WHO_AM_I.
+
+### Repository
+- [ ] The fixes of 2026-12-26 in `src/flight` are not committed. The barometer change after them has its own test, but the full test run was not repeated and `test_main.cpp` probably fails on it.
+- [ ] Remove or correct the documents that describe the port as complete (marked at the top for now).
+
+---
+
 ## 1. Repository Ecosystem & Architecture Map
 
 | Repository / Project | Role & Architectural Scope | Key Directory / Path | Status |

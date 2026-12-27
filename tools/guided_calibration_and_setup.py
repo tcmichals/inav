@@ -128,10 +128,10 @@ def step_3_motor_spin_direction(fc: FlightControllerClient):
         return
 
     motors = [
-        (1, "Motor 1 (Rear Right)", 1, "Counter-Clockwise (CCW) [Props-In] / Clockwise [Props-Out]"),
-        (2, "Motor 2 (Front Right)", 2, "Clockwise (CW) [Props-In] / Counter-Clockwise [Props-Out]"),
-        (3, "Motor 3 (Rear Left)",  3, "Clockwise (CW) [Props-In] / Counter-Clockwise [Props-Out]"),
-        (4, "Motor 4 (Front Left)",  4, "Counter-Clockwise (CCW) [Props-In] / Clockwise [Props-Out]"),
+        (1, "Motor 1 (Rear Right)", 1, "Clockwise (CW) [Props-In] / Counter-Clockwise [Props-Out]"),
+        (2, "Motor 2 (Front Right)", 2, "Counter-Clockwise (CCW) [Props-In] / Clockwise [Props-Out]"),
+        (3, "Motor 3 (Rear Left)",  3, "Counter-Clockwise (CCW) [Props-In] / Clockwise [Props-Out]"),
+        (4, "Motor 4 (Front Left)",  4, "Clockwise (CW) [Props-In] / Counter-Clockwise [Props-Out]"),
     ]
 
     print("\nWe will now spin each motor individually at idle throttle (1060 us) for 3 seconds.\n")

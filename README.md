@@ -7,6 +7,8 @@
 
 ## 1. Overview
 
+> **Direction since 2026-12-26**: INAV's own C code flies the aircraft, and AbstractX replaces its scheduler and carries the data ([PLAN.md](PLAN.md)). The C++ flight code described below is frozen and kept for comparison. Do not fly it.
+
 `inav-abstractx` is a high-performance C++20 flight controller that unifies **INAV 3D autonomous navigation** with **Betaflight high-speed acro stick dynamics**. Powered by the **AbstractX C++20 API**, it completely eliminates legacy busy-waiting loops, blocking sleeps, and sequential register polling in favor of non-blocking stackless coroutines and 64-byte PCIe Transaction Layer Packets (`Tlp64`).
 
 **Status (2026-12-23)**: runs on the bench on the Cubie A7Z with a real IMU, compass and GPS. No motor output there yet, no RC from

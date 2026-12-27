@@ -45,17 +45,19 @@ public:
         }
 
         // 2. QuadX Rigid-Body Dynamics:
-        // Motor 0: Rear-Right  (+Roll, -Pitch, -Yaw)
-        // Motor 1: Front-Right (+Roll, +Pitch, +Yaw)
-        // Motor 2: Rear-Left   (-Roll, -Pitch, +Yaw)
-        // Motor 3: Front-Left  (-Roll, +Pitch, -Yaw)
+        // Body x forward, y left, z up: roll + is right side down, pitch + is nose down, yaw rate + turns left.
+        // The vehicle turns against its motors: a faster clockwise motor turns it left.
+        // Motor 0: Rear-Right,  clockwise         (-Roll, +Pitch, +Yaw)
+        // Motor 1: Front-Right, counter-clockwise (-Roll, -Pitch, -Yaw)
+        // Motor 2: Rear-Left,   counter-clockwise (+Roll, +Pitch, -Yaw)
+        // Motor 3: Front-Left,  clockwise         (+Roll, -Pitch, +Yaw)
         constexpr float TORQUE_GAIN = 1500.0f; // deg/s^2 per unit differential thrust
         constexpr float YAW_GAIN    = 600.0f;
         constexpr float DAMPING     = 4.0f;    // Aerodynamic rotational drag
 
-        float torque_roll  = TORQUE_GAIN * ((thrust[0] + thrust[1]) - (thrust[2] + thrust[3]));
-        float torque_pitch = TORQUE_GAIN * ((thrust[1] + thrust[3]) - (thrust[0] + thrust[2]));
-        float torque_yaw   = YAW_GAIN    * ((thrust[1] + thrust[2]) - (thrust[0] + thrust[3]));
+        float torque_roll  = TORQUE_GAIN * ((thrust[2] + thrust[3]) - (thrust[0] + thrust[1]));
+        float torque_pitch = TORQUE_GAIN * ((thrust[0] + thrust[2]) - (thrust[1] + thrust[3]));
+        float torque_yaw   = YAW_GAIN    * ((thrust[0] + thrust[3]) - (thrust[1] + thrust[2]));
 
         // Angular acceleration -> rate integration (deg/s)
         gyro_rate_deg_s_[0] += (torque_roll  - DAMPING * gyro_rate_deg_s_[0]) * dt_s;
@@ -65,7 +67,7 @@ public:
         // Rate -> Attitude Angle integration (deg)
         roll_deg_  += gyro_rate_deg_s_[0] * dt_s;
         pitch_deg_ += gyro_rate_deg_s_[1] * dt_s;
-        yaw_deg_   += gyro_rate_deg_s_[2] * dt_s;
+        yaw_deg_   -= gyro_rate_deg_s_[2] * dt_s;   // heading: clockwise
 
         // Clamp attitudes to realistic domain
         roll_deg_  = std::clamp(roll_deg_,  -85.0f, 85.0f);

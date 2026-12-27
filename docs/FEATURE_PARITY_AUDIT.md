@@ -1,4 +1,7 @@
 # Three-Way Feature & Algorithmic Parity Audit Matrix
+
+> **Stopped 2026-12-26.** Real INAV replaces the C++ port described here: see [PLAN.md](../PLAN.md). "Complete", "100 %" and "bit-exact" below were never tested against INAV's source.
+
 ## Upstream INAV vs. Upstream Betaflight vs. `inav-abstractx`
 
 > [!IMPORTANT]

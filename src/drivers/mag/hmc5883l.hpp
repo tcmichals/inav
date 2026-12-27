@@ -23,6 +23,7 @@ namespace abstractx::drivers::mag {
 inline constexpr uint8_t kMagSampleTag = 3u;
 
 // @impl [SPEC-DRV-03] docs/HARDWARE_DRIVERS.md
+// @from inav drivers/compass/compass_hmc5883l.c: deviceDetect, hmc5883lInit, hmc5883lRead | same [SPEC-DRV-03]: the compass on the A7Z; waits do not block
 class Hmc5883l {
 public:
     static constexpr uint8_t kAddress = 0x1E;

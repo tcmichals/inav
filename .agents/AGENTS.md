@@ -10,22 +10,16 @@
 7. **Single TODO.md Master Roadmap Mandate**: Maintain strictly ONE authoritative `TODO.md` in the project root (`TODO.md`). Never create fragmented, secondary, or per-feature todo documents (e.g. `todo.txt`, `TODO_PHASE2.md`). All milestones, active hardware integration tasks, multi-repo links, and roadmap items MUST reside exclusively within `TODO.md`.
 8. **Strict AbstractX Isolation Mandate (Zero Unapproved AbstractX Git Actions)**: Never execute git commits, pushes, or code modifications inside `AbstractX` (the `tcmichals/flight` workspace copy or any other checkout) unless explicitly requested and authorized by the user. All commits and working tree operations MUST be strictly scoped to `tcmichals/inav`.
 
-## Algorithmic Fidelity & Porting Rules
-1. **Master Porting Plan**: Always reference, update, and follow the master checklist in [`docs/INAV_PORTING_MASTER_PLAN.md`](../docs/INAV_PORTING_MASTER_PLAN.md).
-2. **Reference-First Parity**: When implementing or auditing flight dynamics, sensor filters, or navigation, cross-reference the exact upstream C source files in:
-   - Upstream INAV submodule: `external/inav/src/main/`
-   - Upstream Betaflight submodule: `external/betaflight/src/main/`
-3. **Zero Toy Stubs**: Never implement textbook approximations (e.g., raw unfiltered PID derivative, fixed-gain EKF, or empty switch statements). Every filter stage, anti-windup clamp, transition curve, and state machine from the reference C files must be faithfully implemented.
-4. **Evidence-Based Completion**: Never claim a feature is "100% Complete" in documentation unless all mathematical formulas, constants, and filter stages from the reference C files have been ported and validated with unit tests.
-5. **Sensor Initialization & Data Gathering Parity**: Sensor drivers and data ingestion pipelines must maintain complete parity with upstream INAV and Betaflight:
-   - **Hardware Register Initialization**: Configure full Anti-Aliasing Filters (AAF), DLPF bandwidth, ODR, and full-scale ranges matching upstream.
-   - **Zero-Motion Calibration**: Implement gyro bias calibration at boot ($N = 1000$ samples, variance check $\sigma < \text{threshold}$ to reject quad movement during arming).
-   - **Board Alignment Transformations**: Support full 8-direction standard sensor rotations (`CW0_DEG`, `CW90_DEG`, `CW180_DEG`, `CW270_DEG`, flip orientations) and custom rotation matrices.
-   - **Temperature Drift Compensation**: Implement gyro zero-bias temperature compensation ($K_T \cdot \Delta T$).
-   - **Barometer Ground Pressure Calibration**: Capture ground pressure $P_0$ on arming for relative altitude calculation ($h = 44330 \cdot (1 - (P/P_0)^{1/5.255})$).
-   - **Magnetometer Calibration**: Apply hard-iron offset $(b_x, b_y, b_z)$ and soft-iron scale matrix $(s_x, s_y, s_z)$ compensation.
-   - **Battery, Pitot & Rangefinder**: Implement ADC voltage/current scaling, mAh capacity integration, differential dynamic pressure airspeed calculation ($v = \sqrt{2\Delta P/\rho}$), and LiDAR/sonar tilt compensation ($h = d \cdot \cos\theta \cos\phi$).
-
+## Flight Code Rules
+Set 2026-12-26; they replace the porting rules. The full text is `[SPEC-FLIGHT-15]` to `[SPEC-FLIGHT-17]` in `tcmichals/flight`; the stages are in [`PLAN.md`](../PLAN.md).
+1. **INAV's own C code flies the aircraft**, at one pinned version. Parts move to modern C++ one at a time, each compared with the original (`flight` [SPEC-FLIGHT-18]). `src/flight` here stays frozen; its code may be a starting point for such a part.
+2. **AbstractX replaces the looping**: INAV's scheduler, polling and waits become coroutines that call INAV's own functions. AbstractX makes no flight decision.
+3. **Changes to INAV are patches**: one purpose each, with the reason, a test and a way to turn it off.
+4. **Betaflight features come in one at a time**: check first whether INAV already has it; default off; before/after comparison.
+5. **"Same as INAV" needs the real INAV**: claim it only with a test that compiles or runs the pinned source. Hand-typed formulas are not evidence. Never write "100 %", "bit-exact" or "complete" about flight behaviour otherwise.
+6. **Every signal between AbstractX and INAV has a written contract**: units, direction, rate, and what happens when it stops. Write the contract and its test before the code.
+7. **`src/flight` is frozen**: kept for comparison, no new features, never connected to motors.
+8. **Done means run**: say what was run, on what, and what was not checked.
 
 ## Architectural & Design Rules
 1. **Unified 64-Byte (512-bit) TLP Standard & Zynq BRAM Ingestion**: All hardware targets (Linux SBC, microcontrollers, and FPGA) standardize strictly on the unified 64-byte (512-bit) `asp_tlp64_t` packet format. This achieves exact 64-byte cache-line alignment on ARM Cortex-A55/A9 cores (~80 ns copy), fits cleanly into 512-byte VirtIO RPMsg buffers (8 TLPs/slot) without ring fragmentation, and maps directly into QMTECH Zynq-7020 dual 8 KiB PL BRAM FIFOs (`asp_axi_lite_bridge.sv` via `M_AXI_GP0` / `/dev/uio0`) for single-cycle 512-bit crossbar switching.
@@ -59,13 +53,11 @@
 
 
 ## Testing & Quality Assurance Rules
-1. **CppUTest Standard**: Every ported flight control module (filtering, Betaflight Rate PID, Mahony AHRS, INAV Position Estimator, AutoTune, EZ-Tune, Failsafe, Navigation) MUST have comprehensive CppUTest test groups (`TEST_GROUP`, `TEST`, `DOUBLES_EQUAL`, `CHECK_TRUE`) validating mathematical accuracy, filter attenuation, state transitions, and edge cases.
-2. **Mandatory 4-Tier Review & SITL Simulation Protocol**:
-   Before claiming any algorithmic port, sensor driver, or architectural change is complete, it must be verified through the 4-tier verification funnel defined in [`.agents/skills/sitl-mission-review/SKILL.md`](skills/sitl-mission-review/SKILL.md):
-   - **Tier 1: Static Analysis & MISRA Safety Guards**: Zero dynamic allocation in flight path, NASA/JPL Power of 10 bounds.
-   - **Tier 2: Submodule Differential Parity**: Run `submodule_differential_test` verifying 100% bit-exact parity against `external/inav` and `external/betaflight`.
-   - **Tier 3: Unit Tests & Scheduler Benchmark**: Run `run_unit_tests` (all 20 suites) and `scheduler_benchmark` (100,000 flight loop cycles, 0 heap bytes).
-   - **Tier 4: Closed-Loop 6-DOF SITL Simulation**: Execute `full_stack_parity_test` (60,000 ticks across 5 flight phases with 0.000000 attitude error) and live TCP 5760 MSP handshake via `test_sitl_integration.py`.
+1. **Test against the original**: flight behaviour is tested by running the pinned INAV in the simulator. A test of a sign or a unit starts from the physical movement, not from what the code returns today.
+2. **A test must be able to fail**: show once that it fails with the fault put back.
+3. **Data loss is tested** for every sensor, for RC and for motor commands.
+4. **Drivers and packets** keep unit tests in this repository (`cmake --workflow --preset sitl` from the workspace root).
+5. `submodule_differential_test` and `full_stack_parity_test` do not read INAV's source. They are not evidence that anything matches INAV.
 
 ## Safety-Critical & MISRA C++ Coding Rules
 1. **MISRA C++ Standard Adherence (MISRA C++:2008 / MISRA C++:2023)**:

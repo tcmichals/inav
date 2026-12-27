@@ -8,6 +8,8 @@ description: >-
 
 # INAV & Betaflight Parity Validation Skill
 
+> **Stopped 2026-12-26.** Real INAV replaces the C++ port described here: see [PLAN.md](../../../PLAN.md). "Complete", "100 %" and "bit-exact" below were never tested against INAV's source.
+
 This skill defines the standardized procedure for compiling and running the differential parity test suite and unit tests against official INAV and Betaflight reference C source files.
 
 ## 1. Upstream Reference Locations
