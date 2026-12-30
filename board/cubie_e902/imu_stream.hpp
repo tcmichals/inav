@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @impl [SPEC-IR-37] docs/SPECIFICATION.md
 // The IMU's samples to Linux, and the chip set up again when they stop: a dip of its supply gives it its power-on settings, and then it is silent.
 // It waits longer than INAV does (0.2 s), so INAV has disarmed before samples come again. The same code runs in the tests on a PC.
 #pragma once
@@ -12,6 +11,7 @@ namespace board {
 namespace ax = abstractx;
 namespace imu = abstractx::drivers::imu;
 
+// @impl [SPEC-IR-37] docs/SPECIFICATION.md
 class ImuStream {
 public:
     using Send = void (*)(const ax::Tlp64&);
