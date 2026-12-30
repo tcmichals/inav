@@ -94,6 +94,8 @@ bool port_sim_message(int what, const uint8_t *data, int size)
     mspPostProcessFnPtr after = NULL;
     return mspFcProcessCommand(&cmd, &reply, &after) == MSP_RESULT_ACK;
 }
+/* What INAV does with the motors before it starts again */
+void port_sim_stop_motors(void) { stopMotors(); }
 /* INAV opens its console now, for a test; true: it is open */
 bool port_sim_console(void)
 {

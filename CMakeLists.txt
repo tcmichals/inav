@@ -28,9 +28,13 @@ target_link_libraries(flight_abx PUBLIC abstractx_core abstractx_target_host abs
 
 set(libs "$<TARGET_FILE:flight_abx>" "$<TARGET_FILE:abstractx_host_posix>" "$<TARGET_FILE:abstractx_core>" "$<TARGET_LINKER_FILE:abstractx_target_linux>")
 set(INAV_BUILD ${CMAKE_BINARY_DIR}/inav)
+set(for_board)
+if(CMAKE_TOOLCHAIN_FILE)      # the compiler for the board: INAV's own build has to get it too
+    set(for_board -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE})
+endif()
 add_custom_target(inav ALL
     COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{PATH}:${CMAKE_SOURCE_DIR}/.tools"
-        ${CMAKE_COMMAND} -S ${CMAKE_SOURCE_DIR}/external/inav -B ${INAV_BUILD} -DSITL=ON -DINAV_REAL_DIR=${CMAKE_SOURCE_DIR} -DINAV_OWN_SCHEDULER=${INAV_OWN_SCHEDULER} -DINAV_SIMULATOR=${SIMULATOR}
+        ${CMAKE_COMMAND} -S ${CMAKE_SOURCE_DIR}/external/inav -B ${INAV_BUILD} ${for_board} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DSITL=ON -DINAV_REAL_DIR=${CMAKE_SOURCE_DIR} -DINAV_OWN_SCHEDULER=${INAV_OWN_SCHEDULER} -DINAV_SIMULATOR=${SIMULATOR}
         "-DINAV_REAL_LIBS=-Wl,--start-group$<SEMICOLON>$<JOIN:${libs},$<SEMICOLON>>$<SEMICOLON>-Wl,--end-group"
         -DCMAKE_PROJECT_INCLUDE=${CMAKE_SOURCE_DIR}/cmake/inav_hook.cmake
     COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{PATH}:${CMAKE_SOURCE_DIR}/.tools" ${CMAKE_COMMAND} --build ${INAV_BUILD} --target SITL.elf -j3

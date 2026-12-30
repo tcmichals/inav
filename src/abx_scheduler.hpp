@@ -11,4 +11,5 @@ inline MotorSink g_motor_sink = nullptr;
 struct Counters { uint32_t imu, mag, gps, rc, unknown, motor_packets, no_imu_disarms, imu_old, imu_missed, gps_false, battery, battery_bad, held_disarms; };
 inline Counters g_count{};
 inline int g_command_low = 9999, g_command_high = 0;   // range of the motor commands, for the tests
+inline bool g_no_realtime = false;                     // the flight thread has no priority of its own: no arming ([SPEC-IR-17])
 }  // namespace flight

@@ -58,6 +58,8 @@ Task<void> no_arm() {                        // each reason INAV must refuse
     port_sim_prepared(true, false, 1370); co_await try_arm(13, "accelerometer never calibrated: refused");
     port_sim_prepared(true, true, 1000);  co_await try_arm(26, "INAV's default failsafe_throttle 1000: refused");
     port_sim_prepared(true, true, 1370);
+    flight::g_no_realtime = true;        co_await try_arm(26, "INAV_REALTIME not set: refused");
+    flight::g_no_realtime = false;
     const double q = M_PI / 180;
     g_world.held = true;
     g_world.held_rate = {60 * q, 0, 0};  co_await wait(1); g_world.held_rate = {};
@@ -163,10 +165,24 @@ Task<void> looptime_changed() {
     co_await climb_and_hold(8);
     check(st().armed, "the value of the start again: arms and flies", st().armed);
 }
+// The ground station runs the motors for a test and INAV starts again: the stop has to reach the motors, not only INAV's own variables.
+Task<void> stop_motors() {
+    co_await wait(11);
+    constexpr int kSetMotor = 214;
+    uint8_t v[16]{};
+    for (int i = 0; i < 8; ++i) { v[2 * i] = uint8_t(1200 & 0xFF); v[2 * i + 1] = uint8_t(1200 >> 8); }
+    check(port_sim_message(kSetMotor, v, sizeof v), "MSP_SET_MOTOR while disarmed: obeyed", 1200);
+    co_await wait(0.1);
+    check(!st().armed && g_world.command[0] >= 48, "the motors run for the test", g_world.command[0]);
+    port_sim_stop_motors();                             // as in fcReboot(); no control step runs meanwhile
+    int highest = 0;
+    for (const auto m : g_world.command) highest = std::max(highest, int(m));
+    check(highest == 0, "INAV's stopMotors(): highest command", highest);
+}
 
 const Flight kFlights[] = {
     {"rc_loss", rc_loss}, {"rc_loss_short", rc_loss_short}, {"switched_off", switched_off}, {"no_arm", no_arm}, {"bad_messages", bad_messages},
-    {"looptime_changed", looptime_changed}, {"rc_repeated", rc_repeated}, {"high_landing", high_landing}, {"switch_in_failsafe", switch_in_failsafe}
+    {"looptime_changed", looptime_changed}, {"stop_motors", stop_motors}, {"rc_repeated", rc_repeated}, {"high_landing", high_landing}, {"switch_in_failsafe", switch_in_failsafe}
 };
 }  // namespace
 

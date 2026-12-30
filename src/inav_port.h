@@ -53,6 +53,7 @@ uint64_t port_micros(void);
 /* ---- INAV calls C++ ---- */
 void abx_run_once(void);                              /* takes the place of INAV's scheduler() */
 bool port_looptime_changed(void);                   /* since the start: the control loop and its filters still run with the old one */
+bool abx_no_realtime(void);                         /* INAV_REALTIME is not set: no arming ([SPEC-IR-17]) */
 void abx_stop_motors(void);                         /* before the program ends: stop, and disarmed */
 void abx_motors(const uint16_t *dshot, bool armed);    /* four values: 0 = stop, 48..2047 = running */
 
@@ -79,6 +80,7 @@ void sim_sleep_us(uint64_t us);
 void sim_settings_hook(void);                         /* called at the end of targetConfiguration() */
 void port_sim_settings(int failsafe_throttle);
 void port_sim_lands_in_failsafe(void);
+void port_sim_stop_motors(void);
 bool port_sim_console(void);
 void port_sim_all_filters(void);
 void port_sim_throttle_compensation(void);

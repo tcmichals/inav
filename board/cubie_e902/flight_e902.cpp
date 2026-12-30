@@ -6,7 +6,7 @@
 
 #include "gps_packet.hpp"
 #include "hmc5883l.hpp"
-#include "icm42688p.hpp"
+#include "imu_stream.hpp"
 #include "motor_rc_bridge.hpp"
 #include "ublox_gps.hpp"
 
@@ -37,15 +37,13 @@ constexpr uint32_t        kImuSpiHz = 10'000'000u;
 constexpr uint8_t         kCompassBus = 1u;
 constexpr uint32_t        kCompassPeriodMs = 100u;             // INAV reads the compass at 10 Hz
 constexpr uint32_t        kRetryMs = 1000u;                    // a sensor that does not answer
-constexpr uint32_t        kBusTimeoutUs = 500'000u;
 
 ax::MpscTlpRing<> g_requests;
 ax::MpscTlpRing<> g_results;
 ax::coro::CoroutineIoEngine g_io{g_requests, g_results};
 
 struct Counters {
-    uint32_t imu{0}, gps{0}, compass{0}, compass_errors{0};
-    const char* imu_state{"starting"};
+    uint32_t gps{0}, compass{0}, compass_errors{0};
     const char* compass_state{"starting"};
 } g_count;
 gps::UbloxGps* g_gps = nullptr;
@@ -71,33 +69,8 @@ ax::coro::Task<void> motor_task() {
     }
 }
 
-ax::coro::Task<void> imu_task() {
-    auto& timer = ax::hal::get_timer_driver();
-    imu::ImuConfig cfg{};
-    cfg.odr_hz = 4000u;
-    imu::Icm42688p dev{g_io, kImu, cfg};
-    for (;;) {
-        const auto init = co_await ax::coro::with_timeout(dev.init_async(), timer, kBusTimeoutUs);
-        const auto* r = std::get_if<0>(&init);
-        if (r != nullptr && *r == imu::ImuInitResult::Ok) {
-            const auto armed = co_await ax::coro::with_timeout(dev.arm_drdy_stream(kImuStream), timer, kBusTimeoutUs);
-            const auto* ok = std::get_if<0>(&armed);
-            if (ok != nullptr && *ok) break;
-        }
-        g_count.imu_state = r == nullptr ? "no answer" : (*r == imu::ImuInitResult::WhoAmIMismatch ? "wrong chip" : "bus error");
-        (void)co_await timer.sleep_ms_async(kRetryMs);
-    }
-    g_count.imu_state = "on";
-    for (;;) {
-        const Tlp64 t = co_await g_io.async_await_stream(ax::Channel::Telemetry);
-        if (t.wire.type != ASP_TLP_TYPE_DMA_STREAM) {             // not a sample, or the wait was refused: the task never ends, and never spins
-            (void)co_await timer.sleep_ms_async(1);
-            continue;
-        }
-        send(t);
-        ++g_count.imu;
-    }
-}
+// drdy_guard: Linux may have masked the data-ready edge; then the chip is well and only the edge is missing
+board::ImuStream g_imu{g_io, kImu, kImuStream, 4000u, &send, &hal::drdy_guard};
 
 ax::coro::Task<void> compass_task() {
     auto& timer = ax::hal::get_timer_driver();
@@ -131,7 +104,7 @@ ax::coro::Task<void> report_task() {
         hal::drdy_guard();
         hal::Trace::init();
         hal::Trace::printf("flight E902 %u s\n", s);
-        hal::Trace::printf("imu %s: %u samples, bus busy %u\n", g_count.imu_state, g_count.imu, hal::auto_busy_drops());
+        hal::Trace::printf("imu %s: %u samples, lost %u, bus busy %u\n", g_imu.state(), g_imu.samples(), g_imu.lost(), hal::auto_busy_drops());
         hal::Trace::printf("compass %s: %u samples, %u errors\n", g_count.compass_state, g_count.compass, g_count.compass_errors);
         hal::Trace::printf("gps u-blox %u state %u: %u samples, lost %u, dma %u\n", g_gps ? g_gps->version().hw : 0U,
                            g_gps ? static_cast<uint32_t>(g_gps->state()) : 0U, g_count.gps, g_gps ? g_gps->timeouts() : 0U,
@@ -184,7 +157,7 @@ int main() {
     const bool fpga = g_link.init();
 
     if (!fpga || !ax::spawn(g_link.run(), "fpga") || !ax::spawn(motor_task(), "motors") ||
-        !ax::spawn(imu_task(), "imu") || !ax::spawn(compass_task(), "compass") || !ax::spawn(gps_task(), "gps") ||
+        !ax::spawn(g_imu.run(), "imu") || !ax::spawn(compass_task(), "compass") || !ax::spawn(gps_task(), "gps") ||
         !ax::spawn(report_task(), "report")) {
         hal::Trace::printf("flight E902: a task was not started\n");
     }

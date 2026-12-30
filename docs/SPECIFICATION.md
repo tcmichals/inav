@@ -9,7 +9,9 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 
 ### `[SPEC-IR-02]` INAV Calls Our Drivers
 * **Requirement**: gyro, accelerometer, compass, GPS and motor output go through `src/inav_glue.c`. They are swapped in by the linker (`--wrap`), so link-time optimization stays off: with it on, the linker ignores `--wrap` and INAV runs on its own fake sensors without an error.
-* **Verified by**: `spec-change-review`; `test/check_replacements.sh`
+* **Requirement**: INAV's `stopMotors()` sends a stop to the board. `--wrap` has no effect on a call inside one file, so INAV's version ended in its own empty `writeMotors()`; the FPGA's 20 ms rule stopped the motors (found 2026-12-30).
+* **Requirement**: INAV is compiled with optimization. Its Linux build sets no build type of its own, and got none from ours until 2026-12-30. A configuration without one fails; `Debug` is for the simulator only.
+* **Verified by**: `spec-change-review`; `test/check_replacements.sh`, `fly_stop_motors`
 * **Implementation Target**: `src/inav_glue.c`
 
 ### `[SPEC-IR-03]` AbstractX Runs INAV's Tasks
@@ -214,8 +216,9 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-37]` The Chip Drivers of the E902's Program
 * **Requirement**: the E902 reads the ICM-42688-P at 4 kHz (same registers, order and values as INAV's driver), the HMC5883L compass at 10 Hz and a u-blox receiver. The drivers are in `board/cubie_e902/drivers`; they came from the stopped C++ rewrite on 2026-12-27, so that the program builds from this repository and AbstractX alone.
 * **Requirement**: the u-blox driver finds the receiver at any baud rate up to 230400, sets it up as INAV does (airborne 2 g, NMEA off, NAV-PVT, or the four older messages on u-blox 6 and 7), and sets it up again after 1 s of silence. Its set-up is a list of steps; it sends the same bytes in the same order as the code before (sums recorded in the test for u-blox 6, 8 and 10).
-* **Limit**: on the board these drivers ran in the E902 program before this one (rows B1 to B3 of the flight repository). The IMU and compass drivers have no test here: the IMU's test needs the old repository's model of the chip.
-* **Verified by**: `spec-change-review`; `ublox_gps`
+* **Requirement**: when no IMU sample came for 0.3 to 0.4 s, the E902 switches the stream off, sets the chip up again and switches the stream on. That is later than the 0.2 s after which INAV disarms, so no motor starts by it. The report in `trace0` counts how often it happened. Before, a chip that had lost its settings stayed silent until the E902 was started again, and was reported as `on`.
+* **Limit**: on the board these drivers ran in the E902 program before this one (rows B1 to B3 of the flight repository). The compass driver has no test here, and the IMU's registers and values neither: that test needs the old repository's model of the chip.
+* **Verified by**: `spec-change-review`; `ublox_gps`, `imu_restart`
 * **Implementation Target**: `board/cubie_e902/drivers/`
 
 ### `[SPEC-IR-35]` The Link to the E902
@@ -257,10 +260,10 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 
 ### `[SPEC-IR-17]` The Flight Thread's Core, Priority and Memory
 * **Requirement**: `INAV_REALTIME=<core>:<priority>` gives the flight thread that core and real-time priority (`SCHED_FIFO`), and locks the program's memory. If one of the three fails, the program says which and ends.
-* **Requirement**: without it nothing is changed; in the simulator it is ignored.
+* **Requirement**: without it nothing is changed, but the program says so and does not arm: an aircraft must not fly without its priority because a setting was forgotten. INAV names it as an invalid setting. In the simulator it is ignored.
 * **Why**: owner, 2026-12-27: locked memory like ArduPilot. The program before this one ignored failures.
 * **Limit**: other programs can still use that core; keeping them off is part of the board's set-up. A ground station connection opened later runs on the flight core with normal priority.
-* **Verified by**: `spec-change-review`; `realtime_refused`
+* **Verified by**: `spec-change-review`; `realtime_refused`, `fly_no_arm`
 * **Shared**: the other threads' cores and the way back to an ordinary thread before the program starts itself again are AbstractX's ([SPEC-LINUX-RT-02]) since 2026-12-27.
 * **Implementation Target**: `src/realtime_setup.cpp`
 

@@ -41,7 +41,7 @@ States: **same** = no difference in what it does. **ours** = our code takes the 
 | `flight/imu.c` | 1 | the attitude can be set from outside | ours: the message for it is refused [SPEC-IR-12] |
 | `flight/imu.h` | 1 | the same | ours [SPEC-IR-12] |
 | `flight/kalman.c` | 2 | square root in C | not used: the filter is off, see below |
-| `flight/mixer.c` | 3 | `writeMotors` does nothing | ours: motor packet |
+| `flight/mixer.c` | 3 | `writeMotors` does nothing | ours: motor packet; `stopMotors` too, because its call of `writeMotors` inside the file can not be replaced |
 | `flight/servos.c` | 1 | `writeServos` does nothing: **no servos** | accepted (owner, 2026-12-27) |
 | `io/serial.c` | 2 | serial ports are network ports | see `drivers/serial_tcp.c` |
 | `main.c` | 3 | program arguments, serial proxy | same |

@@ -32,9 +32,9 @@ void realtime::stop() {
     if (wanted().set) (void)abstractx::target::linux_rt::make_ordinary();
 }
 
-void realtime::start_or_exit() {
+bool realtime::start_or_exit() {
     const Wanted w = wanted();
-    if (!w.set) return;
+    if (!w.set) return false;
     abstractx::target::linux_rt::RealtimeSetup s;
     s.core = w.core;
     s.priority = w.priority;
@@ -45,4 +45,5 @@ void realtime::start_or_exit() {
     say("priority", r.priority);
     say("locked memory", r.memory);
     if (!r.ok()) std::exit(1);      // asked for and not got: do not fly without it by accident
+    return true;
 }

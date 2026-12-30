@@ -258,7 +258,10 @@ void start() {
     if (!ok) { std::fprintf(stderr, "AbstractX: could not start the INAV tasks\n"); std::exit(1); }
     if (!sim_enabled() && !output::never_waits()) { std::fprintf(stderr, "no second process for the output: a slow terminal could hold up the flight\n"); std::exit(1); }
     // Last, so that the other threads keep all cores. Not in the simulator: it never sleeps and would take a core from the PC.
-    if (!sim_enabled()) realtime::start_or_exit();
+    if (!sim_enabled() && !realtime::start_or_exit()) {
+        flight::g_no_realtime = true;
+        std::fprintf(stderr, "INAV_REALTIME is not set: this program does not arm\n");
+    }
 }
 }  // namespace
 
@@ -275,6 +278,8 @@ extern "C" void abx_run_once(void) {
     // The host sleeps until a deadline or a wake; every 100 ms INAV's main loop gets its turn.
     (void)abstractx::posix_host::run_until([](void*) noexcept { return false; }, nullptr, 100'000);
 }
+
+extern "C" bool abx_no_realtime(void) { return flight::g_no_realtime; }
 
 // The last word before the program ends or starts again: stop, and disarmed. Without it only the FPGA's 20 ms rule stops the motors.
 // On the flight thread only: the link has one writer.

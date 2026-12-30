@@ -94,3 +94,21 @@
 ## 2026-12-27: Three generic parts moved into AbstractX
 * **Done**: the pipe and second process for printing, the write-fsync-rename of the settings file, and the cores of the other threads were written here with nothing of INAV in them. They are in AbstractX's Linux target now, each with a test there ([SPEC-LINUX-OUT-01], [SPEC-LINUX-FS-01], [SPEC-LINUX-RT-02]). `src/output.cpp` went from 94 to 20 lines, `src/settings_file.cpp` from 119 to 91, `src/realtime_setup.cpp` from 58 to 48.
 * **Changed for the reader of the log**: a failed save says `[SETTINGS] NOT SAVED: <step> for <file>: <reason>`; the step is one of open, write, fsync, close, rename, open folder, fsync folder.
+
+## 2026-12-30: Review of the flight program, and the first run of the new E902 program on the A7Z
+* **product-bug** (ours): INAV was compiled without optimization. Our CMake set a build type for itself and did not pass it on; INAV's Linux build sets none. All earlier times of this program were measured that way. Fixed, and a configuration without a build type now fails.
+* **product-bug** (ours): INAV's `stopMotors()` ended in INAV's own empty `writeMotors()`. `--wrap` does not reach a call inside one file. `check_replacements.sh` found it only without optimization; with it the compiler removed the call and the check passed while the fault stayed. Fixed with a test in the simulator (`fly_stop_motors`).
+* **product-bug** (ours): an IMU that lost its settings in flight stayed silent until the E902 was started again, and the report went on saying `on`. Fixed with a test against a model of the chip.
+* **product-bug** (ours): without `INAV_REALTIME` the program flew without priority and said nothing. It refuses to arm now.
+* **product-bug** (ours): the program could not be built for the board: the compiler for the board was not passed on to INAV's build.
+* **tool-bug** (ours): `ports_closed` used the network ports of two other tests; it failed when they ran together.
+* **hardware-fact** (A7Z, no motors): the new E902 program runs. IMU about 4,000 samples/s with none lost, compass 10 Hz, u-blox 8 GPS; 20 of 20 restarts found IMU and compass.
+* **hardware-fact**: the FPGA did not answer. The Nano's design had only ever been loaded into temporary memory, so it was empty after each power-off. It is in the Nano's flash now (owner's OK) and starts from there; a real power-off was not tried.
+* **hardware-fact**: with `abstractx-fpga` `9fdd750` loaded the link worked at once: 20,002 of 20,002 round trips, 160 of 160 register checks. Both sides are little-endian.
+* **hardware-fact** (A7Z, disarmed, no motors, no receiver): sensors, INAV and FPGA together for 47 s with all 8 cores busy: 94,571 control steps, none late, no packet lost, IMU packet to motor command 8.1 us typical and 36 us worst, highest temperature 57 C.
+* **Open**: 1 of 14 recorded starts of INAV ran badly from its first to its last second: about 90 late control steps a second (worst 2.5 ms), 1,744 steps a second instead of 2,018. The other 13 had none. Cause unknown.
+* **false-alarm**: the changing CPU clock (`schedutil`) was blamed for it after one run. Ten more runs with that clock had no late step. It does keep core 0 at 47 %: each change of the clock goes to the power chip over I2C.
+* **product-bug** (AbstractX, fixed there the same day, [SPEC-E902-IRQ-02]): an E902 program that uses the FPGA's interrupt pin but not the IMU's (PM4, PM3: one interrupt line) hangs at its start when the program before it used the IMU. PM3 stays switched on, and `gpio_irq` does not clear pins it does not know. Shown with `fpga_link_app`: with PM3 switched off first it runs. The flight program sets up PM3 itself and is not affected (20 of 20 restarts).
+* **Checked**: 95 of 95 tests (`checkout_plugin` needs a screen and was left out).
+* **Tests on the final code**: 95 of 95. A run before it, while another build overloaded the PC (load up to 47 on 8 cores), had 90 of 95; the other five passed when run again. Four were time limits.
+* **Open**: the fifth, `settings_safe`, said one time that INAV started without a good settings file after being killed while saving. Five more runs were right. Likely the test read the log before the line was written, because the output goes through a second process; not proven.

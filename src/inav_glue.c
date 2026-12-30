@@ -7,6 +7,7 @@
 // @from inav drivers/compass/compass_fake.c: fakeMagDetect | different [SPEC-IR-02]: values come from compass packets
 // @from inav io/gps_fake.c: gpsFakeHandle | different [SPEC-IR-02]: values come from GPS packets
 // @from inav flight/mixer.c: writeMotors | different [SPEC-IR-02]: scales motor[] to DShot and sends a packet; INAV's Linux version is empty
+// @from inav flight/mixer.c: stopMotors | different [SPEC-IR-02]: sends the stop first; INAV's reaches only INAV's own writeMotors, in the same file, where --wrap has no effect
 // @from inav target/SITL/target.c: lockMainPID | different [SPEC-IR-02]: always true, one thread runs everything
 #include <math.h>
 #include <string.h>
@@ -187,11 +188,12 @@ void port_rc(const uint16_t *us, int count) { rxSimSetChannelValue((uint16_t *)u
 
 /* INAV's default failsafe_throttle, 1000, stops the motors in the air when RC and height are lost. INAV arms with it; this program does not.
  * Nor with a looptime written since the start: the steps and filters run with the old one, INAV's D-term would take the new one ([SPEC-IR-11]).
+ * Nor on the aircraft without INAV_REALTIME: the flight thread would have to share its core ([SPEC-IR-17]).
  * Shown like INAV's other wrong settings, and taken back only if we said it and INAV has no wrong setting of its own. */
 static void refuseDeadlyFailsafe(void)
 {
     static bool refused;
-    const bool deadly = currentBatteryProfile->failsafe_throttle <= getThrottleIdleValue() || port_looptime_changed();
+    const bool deadly = currentBatteryProfile->failsafe_throttle <= getThrottleIdleValue() || port_looptime_changed() || abx_no_realtime();
     if (deadly && !ARMING_FLAG(ARMED)) ENABLE_ARMING_FLAG(ARMING_DISABLED_INVALID_SETTING);
     else if (refused && !deadly && settingsValidate(NULL)) DISABLE_ARMING_FLAG(ARMING_DISABLED_INVALID_SETTING);
     refused = deadly;
@@ -210,6 +212,13 @@ void __wrap_writeMotors(void)
         if (motor[i] >= idle) out[i] = constrain((int)scaleRangef(motor[i], low, high, DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE), DSHOT_MIN_THROTTLE, DSHOT_MAX_THROTTLE);
     }
     abx_motors(out, ARMING_FLAG(ARMED));
+}
+/* INAV calls this before it starts again, then waits for more than a second. INAV's own way ends in its empty writeMotors. */
+void __real_stopMotors(void);
+void __wrap_stopMotors(void)
+{
+    abx_stop_motors();
+    __real_stopMotors();
 }
 /* INAV's Linux build lets a desktop simulator hold this lock; nobody holds it here. */
 bool __wrap_lockMainPID(void) { return true; }

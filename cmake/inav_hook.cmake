@@ -3,6 +3,10 @@
 # Left out, and what takes their place, are listed in patches/README.md.
 enable_language(CXX)
 function(inav_real_apply)
+    # INAV's Linux build sets no build type of its own: without one it is compiled without optimization, and says nothing (found 2026-12-30).
+    if(NOT CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$" AND NOT (INAV_SIMULATOR AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
+        message(FATAL_ERROR "INAV: CMAKE_BUILD_TYPE is \"${CMAKE_BUILD_TYPE}\". Release or RelWithDebInfo; Debug for the simulator only")
+    endif()
     get_target_property(files SITL.elf SOURCES)
     set(gone_files scheduler/scheduler.c)
     set(gone_always drivers/serial_tcp.c target/SITL/sim/realFlight.c target/SITL/sim/simHelper.c target/SITL/sim/soap_client.c target/SITL/sim/xplane.c)
@@ -29,7 +33,7 @@ function(inav_real_apply)
     target_link_libraries(SITL.elf PRIVATE ${INAV_REAL_LIBS} stdc++)
     # Link-time optimization ignores --wrap without a word: INAV then runs on its own fake sensors (found 2026-12-26).
     set_target_properties(SITL.elf PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
-    foreach(f fakeGyroDetect fakeAccDetect fakeMagDetect gpsFakeHandle writeMotors lockMainPID clock_gettime usleep gyroInit gyroFilter gyroUpdateDynamicLpf mspFcProcessCommand cliEnter serialPassthrough systemResetToBootloader compassUpdate isHardwareHealthy adcGetChannel calculateThrottleCompensationFactor
+    foreach(f fakeGyroDetect fakeAccDetect fakeMagDetect gpsFakeHandle writeMotors stopMotors lockMainPID clock_gettime usleep gyroInit gyroFilter gyroUpdateDynamicLpf mspFcProcessCommand cliEnter serialPassthrough systemResetToBootloader compassUpdate isHardwareHealthy adcGetChannel calculateThrottleCompensationFactor
             configFileSetPath config_streamer_impl_unlock config_streamer_impl_lock config_streamer_impl_write_word systemReset
             blackboxWrite blackboxPrint blackboxDeviceFlush blackboxDeviceFlushForce blackboxDeviceOpen blackboxDeviceClose isBlackboxDeviceWorking blackboxReplenishHeaderBudget)
         target_link_options(SITL.elf PRIVATE -Wl,--wrap=${f})

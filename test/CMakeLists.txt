@@ -10,7 +10,7 @@ add_test(NAME blackbox_same COMMAND python3 ${CMAKE_SOURCE_DIR}/test/blackbox_sa
 add_test(NAME storage_stops COMMAND python3 ${CMAKE_SOURCE_DIR}/test/storage_stops.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20910)
 add_test(NAME recording_kept COMMAND python3 ${CMAKE_SOURCE_DIR}/test/recording_kept.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20990)
 set_tests_properties(recording_kept PROPERTIES TIMEOUT 60)
-add_test(NAME ports_closed COMMAND python3 ${CMAKE_SOURCE_DIR}/test/ports_closed.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20970)
+add_test(NAME ports_closed COMMAND python3 ${CMAKE_SOURCE_DIR}/test/ports_closed.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20800)   # takes 30 ports
 set_tests_properties(ports_closed PROPERTIES TIMEOUT 60)
 add_test(NAME output_never_waits COMMAND python3 ${CMAKE_SOURCE_DIR}/test/output_never_waits.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf 20980)
 set_tests_properties(output_never_waits PROPERTIES TIMEOUT 90)
@@ -23,7 +23,7 @@ set_tests_properties(blackbox_same PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 set_tests_properties(storage_stops realtime_refused settings_safe PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 4)
 set(port 21000)
 foreach(s axes hover wind sticks rth rc_loss rc_loss_short imu_loss imu_frozen imu_stuck imu_dropped stall bad_values mag_loss gps_loss gps_and_rc_loss no_arm bad_packets bad_messages switched_off
-          damaged_packets gps_jump gps_jump_rth dead_axis stall_long packets_behind imu_rate looptime_changed angle_mode frame_heavy frame_light frame_slow_motors frame_more_inertia frame_less_inertia vibration vibration_40 vibration_60 gusts battery no_battery calm_landing battery_comp rc_repeated gps_repeats no_fix switch_in_failsafe high_landing)
+          damaged_packets gps_jump gps_jump_rth dead_axis stall_long packets_behind imu_rate looptime_changed stop_motors angle_mode frame_heavy frame_light frame_slow_motors frame_more_inertia frame_less_inertia vibration vibration_40 vibration_60 gusts battery no_battery calm_landing battery_comp rc_repeated gps_repeats no_fix switch_in_failsafe high_landing)
     add_test(NAME fly_${s} COMMAND ${CMAKE_SOURCE_DIR}/test/run_scenario.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf ${s} ${port})
     set_tests_properties(fly_${s} PROPERTIES TIMEOUT 120)
     math(EXPR port "${port} + 10")
@@ -41,6 +41,12 @@ target_include_directories(ublox_gps_test PRIVATE ${CMAKE_SOURCE_DIR}/board ${CM
 target_link_libraries(ublox_gps_test PRIVATE abstractx_core abstractx_target_host abstractx_host_posix)
 add_test(NAME ublox_gps COMMAND ublox_gps_test)
 set_tests_properties(ublox_gps PROPERTIES TIMEOUT 120)
+# The IMU's part of the E902's program, against a model of the chip that loses its settings
+add_executable(imu_restart_test board/imu_restart_test.cpp)
+target_include_directories(imu_restart_test PRIVATE ${CMAKE_SOURCE_DIR}/board/cubie_e902 ${CMAKE_SOURCE_DIR}/board/cubie_e902/drivers)
+target_link_libraries(imu_restart_test PRIVATE abstractx_core abstractx_target_host abstractx_host_posix)
+add_test(NAME imu_restart COMMAND imu_restart_test)
+set_tests_properties(imu_restart PROPERTIES TIMEOUT 60)
 # Needs time finer than the IMU's period: a packet arrives between two samples
 add_test(NAME fly_stale_step COMMAND ${CMAKE_SOURCE_DIR}/test/run_scenario.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf stale_step ${port})
 set_tests_properties(fly_stale_step PROPERTIES TIMEOUT 300 ENVIRONMENT "INAV_SIM_TICK_US=50")
