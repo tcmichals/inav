@@ -112,3 +112,11 @@
 * **Checked**: 95 of 95 tests (`checkout_plugin` needs a screen and was left out).
 * **Tests on the final code**: 95 of 95. A run before it, while another build overloaded the PC (load up to 47 on 8 cores), had 90 of 95; the other five passed when run again. Four were time limits.
 * **Open**: the fifth, `settings_safe`, said one time that INAV started without a good settings file after being killed while saving. Five more runs were right. Likely the test read the log before the line was written, because the output goes through a second process; not proven.
+
+## 2026-12-30: Live view in Studio
+* **Done**: `studio/` shows the running program in AbstractX Studio, only by asking ([SPEC-IR-38]). A simulated flight can run in real time (`INAV_SIM_REALTIME=1`).
+* **Decision**: the plugin of the stopped rewrite is not used again: it sends sticks 30 times a second to whatever it is connected to, and shows invented values until the first answer comes.
+* **product-bug** (ours, found by the new test): a stray `$X>` in the data made the reader wait for up to 64 kB. An answer longer than 2 kB is no answer now.
+* **tool-fact**: `implot.plot_line` refuses a part of a two-dimensional array with one point ("must be 1D and contiguous"), even after `np.ascontiguousarray`.
+* **Checked**: 95 of 95 tests, `studio_live`, and `studio_live_screen` started by hand (`xvfb-run` is not on this PC).
+* **Not checked**: the real board. ssh was a stand-in in the tests; the A7Z was switched off.

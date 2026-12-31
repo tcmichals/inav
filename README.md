@@ -36,3 +36,9 @@ ABSTRACTX_PATH=<AbstractX checkout> ./build.sh
 ctest --test-dir build -j3 --output-on-failure
 sh test/run_scenario.sh build/inav/bin/SITL.elf hover 5800      # one simulated flight; more in the flight repo's docs/GUIDE.md
 ```
+
+## Watch it in Studio
+```bash
+python3 ../flight/tools/studio.py                          # a simulated flight on this PC
+python3 ../flight/tools/studio.py --board root@<address>   # INAV that runs on the A7Z
+```

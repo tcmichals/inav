@@ -4,8 +4,10 @@
 #include "board.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <pthread.h>
+#include <thread>
 
 namespace sim {
 World g_world;
@@ -167,6 +169,13 @@ std::atomic<uint64_t> g_now{1'000'000};
 bool g_running = false;                       // packets flow once the tasks run
 const bool g_on = std::getenv("INAV_SIM") != nullptr;
 const pthread_t g_thread = pthread_self();
+// @impl [SPEC-IR-38] docs/SPECIFICATION.md: a flight to watch takes as long as a real one
+const bool g_watched = std::getenv("INAV_SIM_REALTIME") != nullptr;
+void keep_pace(uint64_t now_us) {
+    using namespace std::chrono;
+    static const auto start = steady_clock::now() - microseconds(now_us);
+    if (now_us % 1000 == 0) std::this_thread::sleep_until(start + microseconds(now_us));
+}
 }  // namespace
 
 extern "C" bool sim_enabled(void) { return g_on; }
@@ -184,6 +193,7 @@ extern "C" void sim_sleep_us(uint64_t us) {
         const uint64_t tick = (sim_now_us() / kStepUs + 1) * kStepUs;
         if (tick > end) { g_now = end; return; }
         g_now = tick;
+        if (g_watched) keep_pace(tick);
         sim::g_world.step(kStepUs * 1e-6, tick);
         if (g_running) {
             sim::g_world.send_due_packets(tick);

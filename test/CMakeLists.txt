@@ -84,6 +84,10 @@ set_tests_properties(problems_are_named PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
 add_test(NAME checkout_steps COMMAND python3 ${CMAKE_SOURCE_DIR}/checkout/test_checkout.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf steps 25000 25300)
 add_test(NAME checkout_plugin COMMAND xvfb-run -a python3 ${CMAKE_SOURCE_DIR}/checkout/test_checkout.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf plugin 25100 25310)
 set_tests_properties(checkout_steps checkout_plugin PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 4 ENVIRONMENT "ABSTRACTX_PATH=${ABSTRACTX_PATH}")
+# Studio's live view, on the real clock. The one with the screen needs a display and is skipped where Studio's GUI library is missing.
+add_test(NAME studio_live COMMAND python3 ${CMAKE_SOURCE_DIR}/studio/test_live.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf live)
+add_test(NAME studio_live_screen COMMAND xvfb-run -a python3 ${CMAKE_SOURCE_DIR}/studio/test_live.py ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf screen)
+set_tests_properties(studio_live studio_live_screen PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE SKIP_RETURN_CODE 4 ENVIRONMENT "ABSTRACTX_PATH=${ABSTRACTX_PATH}")
 add_subdirectory(unit)
 # Record a flight, then send the recording through INAV's original filters and ours
 add_test(NAME record_flight COMMAND ${CMAKE_SOURCE_DIR}/test/run_scenario.sh ${CMAKE_BINARY_DIR}/inav/bin/SITL.elf sticks ${port})

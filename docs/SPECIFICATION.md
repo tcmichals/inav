@@ -287,6 +287,18 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Verified by**: `spec-change-review`; `problems_are_named`
 * **Implementation Target**: `tools/find_problems.py`
 
+### `[SPEC-IR-38]` Live View in Studio
+* **Requirement**: `studio/live_plugin.py` shows the running flight program in AbstractX Studio: attitude, height, why it does not arm, modes, sticks, motors, GPS, battery, control step times and packet counts, and temperature, CPU load, CPU clock and the E902's report of the computer it runs on.
+* **Requirement**: it only asks. Every message it can send is in one list of questions that change nothing in INAV, so it sends no sticks, no motor values and no settings. `MSP_SENSOR_STATUS` is not in the list: with it INAV counts a ground station as connected, which can stop the blackbox.
+* **Requirement**: what was not received is shown as "-", what is older than 1 s as old. No value has a made-up start.
+* **Requirement**: the screen says all the time what it shows: a simulated flight on this PC, or the board. Lost connections are made again by themselves.
+* **Requirement**: the board is reached through one ssh connection ([SPEC-IR-28]); the profiler stream comes over UDP and only the board's own packets are taken.
+* **Requirement**: `INAV_SIM_REALTIME=1` lets a simulated flight take as long as a real one, so that it can be watched. It is only in the simulator build ([SPEC-IR-14]).
+* **Why**: owner, 2026-12-30: Studio first, and one place for speed, temperature and problems. The plugin of the stopped rewrite (`inav/tools/studio_plugin`) sends sticks 30 times a second as soon as it is connected and starts with invented values (16.2 V, 12 satellites): not for an aircraft.
+* **Limit**: one UDP stream has no packet number, so loss on the network is not seen. In a simulated flight the times are those of the PC.
+* **Verified by**: `spec-change-review`; `studio_live`, `studio_live_screen`
+* **Implementation Target**: `studio/live_data.py`, `studio/live_plugin.py`, `sim/world.cpp`
+
 ## Before the first flight: settings the simulator has and the aircraft does not
 The flights pass with the left column. A new aircraft starts with the right one. **Only `failsafe_throttle` and a missing calibration are refused at arming ([SPEC-IR-22]).**
 
