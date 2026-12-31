@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] [SPEC-IR-29] [SPEC-IR-31] [SPEC-IR-32] [SPEC-IR-33] [SPEC-IR-34] [SPEC-IR-35] docs/SPECIFICATION.md
+// @verifies [SPEC-IR-03] [SPEC-IR-11] [SPEC-IR-12] [SPEC-IR-21] [SPEC-IR-22] [SPEC-IR-24] [SPEC-IR-25] [SPEC-IR-29] [SPEC-IR-31] [SPEC-IR-32] [SPEC-IR-33] [SPEC-IR-34] [SPEC-IR-35] [SPEC-IR-39] docs/SPECIFICATION.md
 // Linux held up, packets that should not be there, and the E902 and the FPGA gone or started again.
 #include "flights.hpp"
 
@@ -26,7 +26,7 @@ Task<void> stall() {
 Task<void> bad_packets() {
     co_await climb_and_hold(5);
     for (int i = 0; i < 200; ++i) {
-        pkt::Tlp64 t = pkt::make(static_cast<pkt::Tag>(10 + i % 40));
+        pkt::Tlp64 t = pkt::make(static_cast<pkt::Tag>(10 + i % 40));    // 10 is the counts packet: one with no page name is unknown too
         for (auto& b : t.wire.payload) b = 0x7F;
         (void)flight::g_rx.try_push(t);
         co_await wait(0.01);
@@ -136,10 +136,50 @@ Task<void> fpga_gone() {
     }
     co_await climb_and_hold(12);                       // switched off and on again: it flies
 }
+// Packets lost and damaged on purpose, on every link and of every kind: each one has to be in the counts of both ends, no more and no
+// less ([SPEC-IR-39]). The checkout reads the last line and compares it with the recording.
+Task<void> link_faults() {
+    check(sim::board::on(), "this flight needs INAV_SIM_BOARD", sim::board::on());
+    co_await climb_and_hold(8);
+    co_await wait(2.2);                                             // two pages of counts
+    const auto before = flight::g_links.report();
+    check(before.pages >= 2 && lost_on_links(before) == 0, "before the faults: pages of counts, and nothing lost", lost_on_links(before));
+    const uint32_t gaps = flight::g_count.imu_missed, in_memory = board_link::counters().lost;
+    const struct { pkt::Kind kind; const char* name; int lose, damage; } to_inav[] = {
+        {pkt::kKindImu, "imu", 3, 2}, {pkt::kKindMag, "compass", 2, 1}, {pkt::kKindGps, "gps", 1, 1}, {pkt::kKindRc, "rc", 1, 1}, {pkt::kKindBattery, "battery", 1, 0}};
+    const int motors_lost = 4, motors_damaged = 2, to_fpga = 3, from_fpga = 2;
+    int damaged = 0;
+    for (const auto& f : to_inav) {
+        sim::board::lose_to_linux(f.kind, f.lose); co_await wait(0.6);
+        sim::board::damage_to_linux(f.kind, f.damage); co_await wait(0.6);
+        damaged += f.damage;
+    }
+    sim::board::lose_from_linux(motors_lost); co_await wait(0.3);
+    sim::board::damage_from_linux(motors_damaged); co_await wait(0.3);
+    sim::board::damage_to_fpga(to_fpga); co_await wait(0.3);
+    sim::board::damage_from_fpga(from_fpga); co_await wait(0.3);
+    co_await wait(2.2);                                             // the pages that count them
+    const auto& r = flight::g_links.report();
+    std::string put_in = "  link faults put in:";
+    for (const auto& f : to_inav) {
+        const uint32_t lost = r.lost.n[f.kind];
+        check(lost == uint32_t(f.lose + f.damage), (std::string("E902 to INAV, lost and damaged on purpose, counted as lost: ") + f.name).c_str(), lost);
+        put_in += std::string(" ") + f.name + " " + std::to_string(f.lose + f.damage);
+    }
+    check(r.lost.n[pkt::kKindHeld] == 0 && r.extra == 0 && r.e902_restarts == 0, "nothing else lost, none too many, no restart", r.extra);
+    check(flight::g_count.imu_missed - gaps == 5, "the IMU's time stamps say the same, missing", flight::g_count.imu_missed - gaps);
+    check(board_link::counters().lost - in_memory == uint32_t(damaged), "the shared memory found the damaged ones itself", board_link::counters().lost - in_memory);
+    check(r.e902.missing == uint32_t(motors_lost + motors_damaged), "INAV to E902: motor commands missing at the E902", r.e902.missing);
+    check(r.motors_given >= r.e902.last_number && r.e902.taken + r.e902.missing <= r.e902.last_number, "  its numbers fit INAV's: taken", r.e902.taken);
+    check(r.fpga.fpga_errors == uint32_t(to_fpga), "E902 to FPGA: commands the FPGA refused", r.fpga.fpga_errors);
+    check(r.fpga.bad_crc == uint32_t(from_fpga), "FPGA to E902: answers with a wrong checksum", r.fpga.bad_crc);
+    check(st().armed && std::fabs(g_world.roll_deg()) < 5 && std::fabs(g_world.pitch_deg()) < 5 && g_world.pos.z > 6, "still flying level, height m", g_world.pos.z);
+    std::printf("%s motors %d to_fpga %d from_fpga %d\n", put_in.c_str(), motors_lost + motors_damaged, to_fpga, from_fpga);
+}
 
 const Flight kFlights[] = {
     {"stall", stall}, {"bad_packets", bad_packets}, {"stall_long", stall_long}, {"packets_behind", packets_behind}, {"stale_step", stale_step},
-    {"board_restarts", board_restarts}, {"fpga_gone", fpga_gone}
+    {"board_restarts", board_restarts}, {"fpga_gone", fpga_gone}, {"link_faults", link_faults}
 };
 }  // namespace
 

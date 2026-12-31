@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# @verifies [SPEC-IR-19] docs/SPECIFICATION.md
+# @verifies [SPEC-IR-19] [SPEC-IR-39] docs/SPECIFICATION.md
 """test_checkout.py <SITL.elf> steps|plugin <tcp base port> <udp port>
 steps: the checkout passes on a good program, and each step fails when its own thing is broken.
 plugin: Studio loads the plugin, draws it and a click runs the steps. Exit code 4 (skipped) without the GUI library."""
@@ -10,7 +10,7 @@ from checkout_engine import BOARD_REAL, BOARD_SIMULATED, FAILED, NOT_POSSIBLE, P
 from checkout_steps import ABSTRACTX, IMU_TO_MOTOR, STEPS, TASK, LocalProgram
 
 elf, test, tcp, udp = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-ANSWERS, STREAM, TASKS, MOTOR, LINKS = STEPS
+ANSWERS, STREAM, TASKS, MOTOR, LINKS, TO_INAV, TO_E902, TO_FPGA, FROM_FPGA, LEGS, FAULTS = STEPS
 bad = 0
 
 def expect(what, r, state, words=""):
@@ -28,11 +28,11 @@ def steps():
     good = LocalProgram(elf, tcp, udp)
     for _ in range(3):      # the simulator flies 12 times faster than real time: on a busy PC it can lose records
         if (r := run_step(STREAM, good)).state == PASSED: break
-        print(f"again, this PC is busy: {r.reason}"); good.kept = None
+        print(f"again, this PC is busy: {r.reason}"); good.forget()
     for s in STEPS: expect("good program", run_step(s, good), PASSED)
 
     class NoStream(LocalProgram):
-        def stream(self): return {"INAV_SIM": self.scenario}
+        def stream(self, scenario): return {"INAV_SIM": scenario}
     expect("stream switched off", run_step(STREAM, NoStream(elf, tcp, udp)), FAILED, "no packet of the profiler stream")
     small = LocalProgram(elf, tcp, udp); small.receive_buffer = 1
     expect("this PC takes the stream too slowly", run_step(STREAM, small), FAILED, "packets_lost_on_this_pc")
@@ -58,7 +58,7 @@ def steps():
         expect("program that ends at once", run_step(STREAM, LocalProgram(ended, tcp, udp)), FAILED, "ended with 7")
 
     # The rest breaks the real recording of the good program, one thing at a time.
-    r = good.kept
+    r = good.recording()
     r.dropped = 3; expect("3 records lost in the program", run_step(STREAM, good), FAILED, "'records_lost_in_program': 3")
     expect("the same, for the worst time", run_step(MOTOR, good), FAILED, "worst time is not known"); r.dropped = 0
     kept = r.spans[IMU_TO_MOTOR]; r.spans[IMU_TO_MOTOR] = kept[:len(kept) * 9 // 10]
@@ -69,6 +69,39 @@ def steps():
     class OtherCommit(LocalProgram):
         def ask(self, commands): return [b"INAV", bytes((9, 1, 1)), b"Dec 26 202623:13:34" + b"0a71586f"]
     expect("another commit than the pinned one", run_step(ANSWERS, OtherCommit(elf, tcp, udp)), FAILED, "it must be INAV 940b9281")
+
+    # The links ([SPEC-IR-39]). First the simulator's own faults: the flight that loses and damages packets on every link, seen by the steps for a good flight.
+    class Faulty(LocalProgram):
+        def recording(self, scenario=None, board=False): return super().recording("link_faults", board)
+    faulty = Faulty(elf, tcp, udp)
+    faulty.kept = dict(good.kept)                                                  # the flight is flown already
+    expect("packets lost and damaged between the E902 and INAV", run_step(TO_INAV, faulty), FAILED, "5 imu packets lost between the E902 and INAV")
+    expect("the same: every kind is named", run_step(TO_INAV, faulty), FAILED, "3 compass packets lost")
+    expect("motor commands lost and damaged on the way to the E902", run_step(TO_E902, faulty), FAILED, "6 motor commands missing at the E902")
+    expect("commands the FPGA refused", run_step(TO_FPGA, faulty), FAILED, "fpga_errors: 3")
+    expect("answers of the FPGA with a wrong checksum", run_step(FROM_FPGA, faulty), FAILED, "bad_crc: 2")
+    class NoFaults(LocalProgram):
+        def recording(self, scenario=None, board=False): return super().recording("hover", board)
+    clean = NoFaults(elf, tcp, udp)
+    clean.kept = dict(good.kept)
+    expect("a flight that puts no faults in", run_step(FAULTS, clean), FAILED, "did not say which faults")
+    # Then the recordings of the good program, broken one thing at a time.
+    l = good.recording(board=True).links[-1]
+    f = good.recording("link_faults", board=True)
+    for step, where, key, words in ((TO_INAV, l, "extra", "1 more packets arrived than the E902 sent"), (TO_INAV, l, "e902_restarts", "the E902 started again 1 times"),
+                                    (TO_E902, l["e902"], "not_motors", "1 packets from INAV were no motor command"), (TO_FPGA, l["fpga"], "not_sent", "not_sent: 1"),
+                                    (TO_FPGA, l["fpga"], "bus_errors", "bus_errors: 1"), (FROM_FPGA, l["fpga"], "no_answer", "no_answer: 1"),
+                                    (FAULTS, f.links[-1]["lost"], "gps", "gps: 2 put in, 3 counted"), (FAULTS, f.links[-1]["fpga"], "bad_crc", "from_fpga: 2 put in, 3 counted")):
+        where[key] += 1; expect(f"one more in '{key}'", run_step(step, good), FAILED, words); where[key] -= 1
+    kept = l["sent"]["gps"]; l["sent"]["gps"] = 0
+    expect("an E902 that sends no GPS", run_step(TO_INAV, good), FAILED, "the E902 sent none: gps"); l["sent"]["gps"] = kept
+    f.dropped = 2; kept = good.kept[("hover", True)]; good.kept[("hover", True)] = f
+    expect("a part of the stream lost: no worst time", run_step(LEGS, good), FAILED, "worst time is not known"); f.dropped = 0; good.kept[("hover", True)] = kept
+    kept = good.recording(board=True).links; good.recording(board=True).links = []
+    for step in (TO_INAV, TO_E902, TO_FPGA, FROM_FPGA, LEGS):
+        expect("a program without the E902's counts", run_step(step, good), NOT_POSSIBLE, "no counts from the E902")
+    good.recording(board=True).links = kept
+    for s in STEPS[5:]: expect("put right again", run_step(s, good), PASSED)
 
     class Place:
         def __init__(self, place): self.place = place
@@ -93,7 +126,7 @@ def plugin():
     studio.g_initial_tab = ""                                                     # else Studio goes back to its own tab in every frame
     with tempfile.TemporaryDirectory() as d:
         p.program, p.file = LocalProgram(elf, tcp, udp), lambda: pathlib.Path(d, "run.json")
-        texts, frames, clicked, end = [], 0, False, time.monotonic() + 50
+        texts, frames, clicked, end = [], 0, False, time.monotonic() + 150      # three flights, about 30 s on a free PC
         real = {n: getattr(imgui, n) for n in ("text_wrapped", "text_colored")}
 
         def gui():

@@ -63,6 +63,11 @@ Task<void> land_at_home(const char* what) {
     check(!st().armed, "INAV disarmed after landing", st().armed);
     check(g_world.impact_speed < 1.5, "touchdown speed, m/s", g_world.impact_speed);
 }
+uint32_t lost_on_links(const links::Report& r) {
+    uint32_t n = r.extra + r.e902.missing + r.fpga.fpga_errors + r.fpga.bad_crc;
+    for (const uint32_t k : r.lost.n) n += k;
+    return n;
+}
 void refused_for(uint32_t reasons, const char* what) { check((st().arming_flags & reasons) != 0, what, st().arming_flags); }   // fc/runtime_config.h
 Task<void> try_arm(int bit, const char* what) {
     co_await wait(1);
@@ -111,10 +116,17 @@ Task<void> main_task() {
     std::printf("  packets: imu %u (missing %u) compass %u gps %u rc %u unknown %u, motor commands %u, INAV tasks run %u, %.1f s, battery %u\n", c.imu, c.imu_missed, c.mag, c.gps, c.rc, c.unknown, c.motor_packets, st().tasks_run, sim_now_us() * 1e-6, c.battery);
     if (sim::board::on()) {
         const auto l = board_link::counters();
-        const bool faults = g_name == "board_restarts" || g_name == "fpga_gone";
+        const bool faults = g_name == "board_restarts" || g_name == "fpga_gone" || g_name == "link_faults";
         check(l.taken > 1000 && l.motors_not_sent < (faults ? 200u : 1u), "through the board's memory: motor commands not sent", l.motors_not_sent);
         if (!faults) check(l.lost == 0 && sim::board::old_commands() == 0, "  packets lost and commands too old", l.lost + sim::board::old_commands());
         check(sim::board::worst_us() <= 1000, "  oldest IMU sample behind a motor command, us", sim::board::worst_us());
+        const auto& r = flight::g_links.report();                 // [SPEC-IR-39]
+        check(r.pages > 0 && r.e902.taken > 0 && r.fpga.sent > 0, "  the E902's pages of counts arrived, times", r.pages);
+        if (!faults) check(lost_on_links(r) == 0 && r.e902_restarts == 0, "  counted at both ends of every link: lost, damaged or too many", lost_on_links(r));
+        std::printf("  links: E902 to INAV sent %u %u %u %u %u %u arrived %u %u %u %u %u %u (imu gps compass rc battery held), extra %u; INAV to E902 given %u taken %u missing %u; "
+                    "to FPGA sent %u not sent %u refused by it %u, from FPGA received %u bad %u, rounds without answer %u\n",
+                    r.sent.n[0], r.sent.n[1], r.sent.n[2], r.sent.n[3], r.sent.n[4], r.sent.n[5], r.arrived.n[0], r.arrived.n[1], r.arrived.n[2], r.arrived.n[3], r.arrived.n[4], r.arrived.n[5],
+                    r.extra, r.motors_given, r.e902.taken, r.e902.missing, r.fpga.sent, r.fpga.not_sent, r.fpga.fpga_errors, r.fpga.received, r.fpga.bad_crc, r.fpga.no_answer);
     }
     std::printf("%s: %s\n", g_name.c_str(), g_failed ? "FAILED" : "passed");
     gyro_filters_report();

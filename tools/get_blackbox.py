@@ -4,22 +4,20 @@
 Takes INAV's blackbox logs out of a recording (INAV_TRACE), one file for each arming: <recording>_<number>.TXT, for INAV's Blackbox Explorer.
 The bytes are INAV's own, unchanged. Exit code 0: complete, 1: parts are missing (said where), 2: no blackbox in it."""
 import pathlib, struct, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from recording import HEADER, packets
 
-MAGIC, HEADER = struct.pack("<I", 0xC1FC1FC1), 40          # AbstractX's packet header: magic, stream number, ..., size in bits at byte 12
 STREAM, PART = 64, struct.Struct("<HHI")                   # src/profile.cpp: log number, bytes, offset in the log
 
 
 def logs(data):
     """-> {log number: {offset: bytes}}"""
-    found, at = {}, 0
-    while (at := data.find(MAGIC, at)) >= 0 and at + HEADER <= len(data):
-        size = struct.unpack_from("<I", data, at + 12)[0] // 8
-        if size < HEADER or at + size > len(data): at += 4; continue
-        if data[at + 4] == STREAM and size >= HEADER + PART.size:
-            number, count, offset = PART.unpack_from(data, at + HEADER)
-            begin = at + HEADER + PART.size
-            if begin + count == at + size: found.setdefault(number, {})[offset] = data[begin:begin + count]
-        at += size
+    found = {}
+    for p in packets(data):
+        if p[4] == STREAM and len(p) >= HEADER + PART.size:
+            number, count, offset = PART.unpack_from(p, HEADER)
+            begin = HEADER + PART.size
+            if begin + count == len(p): found.setdefault(number, {})[offset] = p[begin:]
     return found
 
 

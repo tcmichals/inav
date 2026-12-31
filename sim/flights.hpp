@@ -35,6 +35,7 @@ Task<void> climb_and_hold(double height);
 Task<void> fly_out();
 Task<void> land_at_home(const char* what);
 void refused_for(uint32_t reasons, const char* what);   // bits of fc/runtime_config.h
+uint32_t lost_on_links(const links::Report& r);         // on every link together; more than sent counts too ([SPEC-IR-39])
 Task<void> try_arm(int bit, const char* what);
 struct Seen { double seconds = 0, tilt = 0, away = 0, height_change = 0; };
 Task<Seen> watch(double seconds);         // until the time is over, or the flight is

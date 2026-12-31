@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @verifies [SPEC-IR-34] docs/SPECIFICATION.md
+// @verifies [SPEC-IR-34] [SPEC-IR-39] docs/SPECIFICATION.md
 // INAV's motor packets to the motor pins and RC pulses to RC packets: the E902's bridge and AbstractX's real SPI and link code against the real
 // FPGA design (Verilator), wire by wire. The motor pins are read as an ESC reads them. The model of the SPI controller is AbstractX's own.
 #define main abstractx_cosim_main
@@ -19,7 +19,22 @@ int g_pins = 0, g_pwm = 0;
 uint32_t g_width[6] = {1500, 1500, 1000, 1500, 1000, 1000};   // us; 0: this wire is dead
 struct Esc { bool high = false; uint64_t edge = 0; uint32_t bits = 0; int n = 0; int value = -1; double at = 0; uint32_t frames = 0, broken = 0; } g_esc[4];
 
+// Faults on the wires ([SPEC-IR-39]): in the next packets one byte arrives with its IO0 bits turned over.
+int g_damage_to_fpga = 0, g_damage_from_fpga = 0;
+bool g_turning_to = false, g_turning_from = false;
+uint32_t (*g_real_get)(void*, int) = nullptr;
+bool in_packet(bool to_fpga) { return g_spi.running && g_spi.dual() && g_spi.bytes >= 60 && g_spi.sending() == to_fpga && g_spi.at == 20; }
+uint32_t watch_get(void* h, int signal) {
+    const uint32_t v = g_real_get(h, signal);
+    if (signal != g_fpga.o0 || g_damage_from_fpga == 0 || !in_packet(false)) return v;
+    g_turning_from = true;
+    return v ^ 1u;
+}
+
 void watch_clock(void* h) {
+    if (g_damage_to_fpga > 0 && in_packet(true)) { g_fpga.set(h, g_fpga.io0, ~g_spi.out & 1u); g_turning_to = true; }   // after wires(), before the FPGA's clock
+    else if (g_turning_to) { g_turning_to = false; --g_damage_to_fpga; }
+    if (g_turning_from && !in_packet(false)) { g_turning_from = false; --g_damage_from_fpga; }
     const auto us = static_cast<uint32_t>(g_clocks / kClocksPerUs) % 5'000;
     uint32_t rc = 0;
     for (uint32_t i = 0; i < 6; ++i) rc |= (us < g_width[i] ? 1u : 0u) << i;
@@ -97,6 +112,8 @@ int main(int argc, char** argv) {
     g_pwm = g_fpga.find("i_pwm_pins");
     g_real_clock = g_fpga.clock;
     g_fpga.clock = watch_clock;
+    g_real_get = g_fpga.get;
+    g_fpga.get = watch_get;
     g_board_link = g_active = &g_own_link;
     if (!g_own_link.init()) return 1;
     auto task = g_own_link.run();
@@ -191,7 +208,36 @@ int main(int argc, char** argv) {
     t = wait_for(flying, 10, &flying);
     check(t >= 0 && !g_bridge.holds_motors(), "INAV has disarmed and armed: they run again after FPGA ms", t);
 
-    } else check(false, "motors, rc or faults", 0);
+    } else if (part == "counts") {
+    std::puts("what the link counts, with AbstractX's link code and the FPGA design");
+    const auto& l = g_own_link.counters();
+    const auto errors = [&] { return l.bad_crc + l.fpga_errors + l.bus_errors + l.not_sent + l.bad_status + c.no_answer + c.no_room; };
+    run(100, &flying);
+    check(errors() == 0 && l.sent > 200 && l.received > 20, "100 ms of flying: nothing but sent and received, packets sent", l.sent);
+    g_damage_to_fpga = 3;
+    run(40, &flying);
+    check(g_damage_to_fpga == 0 && l.fpga_errors == 3, "three packets to the FPGA damaged on the wire: it refused each, and the E902 counted", l.fpga_errors);
+    check(l.bad_crc == 0 && pins_say(flying), "  nothing else counted, the motors run on", l.bad_crc);
+    const uint32_t rounds = c.no_answer;
+    g_damage_from_fpga = 2;
+    run(80, &flying);
+    check(g_damage_from_fpga == 0 && l.bad_crc == 2, "two packets from the FPGA damaged: two wrong checksums at the E902", l.bad_crc);
+    check(c.no_answer - rounds == 2 && l.fpga_errors == 3, "  and two rounds of questions without their answer", c.no_answer - rounds);
+    g_unplugged = true;
+    run(50, &flying);
+    g_unplugged = false;
+    check(l.not_sent > 0 && l.bad_status > 0, "the FPGA does not answer for 50 ms: packets that were not sent", l.not_sent);
+    run(60, &flying);
+    g_rc.clear();
+    g_bridge.send_counts(pkt::ByKind{}, board::fpga_counts(l), now_us() * 1000);
+    pkt::Fpga page{};
+    const bool read = g_rc.size() == 3 && pkt::get_counts(g_rc[2], page);
+    check(read && page.sent == l.sent && page.fpga_errors == 3 && page.bad_crc == 2 && page.not_sent == l.not_sent
+          && page.no_status == l.bad_status && page.no_answer == c.no_answer && page.received == l.received, "the page for INAV says the same, sent", page.sent);
+    std::printf("  link: sent %u, not sent %u, received %u, wrong checksum %u, refused by the FPGA %u, no status %u, SPI errors %u, rounds without answer %u\n",
+                l.sent, l.not_sent, l.received, l.bad_crc, l.fpga_errors, l.bad_status, l.bus_errors, c.no_answer);
+
+    } else check(false, "motors, rc, faults or counts", 0);
     uint32_t broken_frames = 0;
     for (const auto& e : g_esc) broken_frames += e.broken;
     check(broken_frames == 0, "broken DShot frames on the pins since the restart", broken_frames);

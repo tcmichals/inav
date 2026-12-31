@@ -209,7 +209,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Requirement**: six channels every 20 ms. If the FPGA marks one as bad, no RC packet is sent, so that INAV's failsafe acts.
 * **Requirement**: the E902 has no floating point unit. The GPS packet carries speed north and east in whole numbers and starts with a mark; a packet without the mark is refused and counted.
 * **Limit**: Linux can not wake the E902; it looks every 50 us. The program was never run on a board.
-* **Requirement**: every packet's layout is written once, in `board/packet_layout.hpp`, for INAV's side, the E902, the simulator and the tests.
+* **Requirement**: every packet's layout is written once, in `board/packet_layout.hpp`, for INAV's side, the E902, the simulator and the tests. The motor packet carries INAV's number of the command, and packet 10 the E902's counts ([SPEC-IR-39]).
 * **Verified by**: `spec-change-review`; `bridge_motors`, `bridge_rc`, `bridge_faults`, `board_restarts`, `board_fpga_gone`, `unit_tests`
 * **Implementation Target**: `board/cubie_e902/`
 
@@ -238,7 +238,7 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-15]` Lost Packets Are Counted
 * **Requirement**: an IMU sample that the E902 took and that never reached INAV is counted, from the gap between the time stamps and the period of 250 us. In a flight without injected faults the count is zero.
 * **Why**: owner, 2026-12-27: no packets lost between E902 and INAV. Until then only repeated packets were noticed.
-* **Limit**: compass, GPS and RC packets are not covered. A sample the E902 itself missed looks the same as one lost on the way.
+* **Limit**: this count is for the IMU only and comes from time stamps, so a sample the E902 itself missed looks the same as one lost on the way. All kinds are counted at both ends in [SPEC-IR-39], which tells the two apart.
 * **Verified by**: `spec-change-review`; `fly_imu_dropped`
 * **Implementation Target**: `src/abx_scheduler.cpp`
 
@@ -270,12 +270,13 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 ### `[SPEC-IR-18]` Packet Counters in the Recording and the Stream
 * **Requirement**: the regular status report ([SPEC-TRACE-08] in AbstractX) carries, as driver rows, the packets INAV took (`IMU`, `COMPASS`, `GPS`, `RC`), the motor commands sent (`MOTORS`) and the packets refused as old or unknown (`REFUSED`). `errors` of `IMU` is the number of missing packets ([SPEC-IR-15]).
 * **Requirement**: the numbers are those the flight itself counted. `tools/read_trace.py` prints the last report.
-* **Limit**: `errors` of `COMPASS`, `GPS`, `RC` and `MOTORS` is always 0, because nothing counts their losses yet: 0 there does not mean that none was lost. A program that is stopped from outside loses the counts after its last report, up to a second.
+* **Requirement**: `errors` of `COMPASS`, `GPS` and `RC` is the number lost between the E902 and INAV, and `errors` of `MOTORS` the commands that could not be given to the link or went missing on the way to the E902 ([SPEC-IR-39]).
+* **Limit**: these four are 0 too when no count from the E902 has arrived (no E902, or the simulator without the board): the link report says whether one has. A program that is stopped from outside loses the counts after its last report, up to a second.
 * **Verified by**: `spec-change-review`; `trace_has_counters`
 * **Implementation Target**: `src/profile.cpp`
 
 ### `[SPEC-IR-19]` The First Checkout Steps
-* **Requirement**: `checkout/run_checkout.py` does the start of [SPEC-FLIGHT-25] (`flight` repo) against the simulator on the PC. Five steps decide by themselves: the program has the pinned INAV, the profiler stream is complete, every INAV task that is switched on is called, IMU-to-motor times are recorded, no IMU packet is missing. Each run is saved with date, commit and values.
+* **Requirement**: `checkout/run_checkout.py` does the start of [SPEC-FLIGHT-25] (`flight` repo) against the simulator on the PC. Five steps decide by themselves: the program has the pinned INAV, the profiler stream is complete, every INAV task that is switched on is called, IMU-to-motor times are recorded, no IMU packet is missing. Six more are the links ([SPEC-IR-39]). Each run is saved with date, commit and values; `--step` runs one step alone.
 * **Requirement**: every result says where it ran. A result from the simulator never counts for the board. What can not be measured is "not possible yet", not passed.
 * **Limit**: no board connection yet. "Called" is not "ran": a task's record is also made when INAV's own check says there is nothing to do. The simulator flies faster than real time, so a busy PC can lose parts of the stream; the step then fails. Loss on a real network is not noticed, because stream packets have no number.
 * **Verified by**: `spec-change-review`; `checkout_steps`, `checkout_plugin`
@@ -298,6 +299,21 @@ The system rules are [SPEC-FLIGHT-15] to [SPEC-FLIGHT-17] in the `flight` repo. 
 * **Limit**: one UDP stream has no packet number, so loss on the network is not seen. In a simulated flight the times are those of the PC.
 * **Verified by**: `spec-change-review`; `studio_live`, `studio_live_screen`
 * **Implementation Target**: `studio/live_data.py`, `studio/live_plugin.py`, `sim/world.cpp`
+
+### `[SPEC-IR-39]` Packets Are Counted at Both Ends of Every Link
+* **Requirement**: the E902 counts what it sends to INAV by kind (IMU, GPS, compass, RC, battery, its word that it holds the motors) and sends the counts once a second, as a packet in the same queue. When INAV takes that packet, every packet counted in it has arrived or never will: INAV compares with its own count of what arrived, taken before a packet is judged, and adds up the difference as lost. Refused is not lost. More arrived than sent is counted too.
+* **Requirement**: INAV numbers every motor packet it gives to the link, stops included. The E902 counts the numbers that never came. Numbers that begin again (INAV started again) are counted as that, not as thousands of missing commands.
+* **Requirement**: the E902 passes on what its link to the FPGA counts: packets sent, not sent, SPI errors, packets the FPGA refused (wrong checksum or full queue), packets received, wrong checksums, statuses that did not come, rounds of questions without all answers.
+* **Requirement**: all of it is in the recording and the stream as one report, each time a page of counts arrives ([SPEC-IR-05]); `tools/link_report.py <recording>` prints it and ends with 1 if anything was lost. Lost compass, GPS and RC packets and missing motor commands are also the `errors` of their rows in the status report ([SPEC-IR-18]).
+* **Requirement**: the checkout has one step for each link (rows L2 to L5 of `FLIGHT_READY.md` in the `flight` repo), one that records the times measured today (L6) and one that flies with packets lost and damaged on purpose on every link and compares the counts with what was put in (L7). Without the E902's counts in the stream a step is "not possible yet".
+* **Limit**: counted from the first page of counts on. What was lost before it, in the second around a restart of the E902, and of motor commands before the E902's first one, is not known; restarts are counted. The last second of a flight is not compared.
+* **Limit**: the FPGA has no packet counts of its own. Its end is the error it reports in its status, and a question without an answer. A motor command that the FPGA took and did not act on is not seen by any count.
+* **Limit**: IMU chip to E902 (L1) is not counted here: the E902's driver counts lost chip samples itself, and those numbers are not passed on yet.
+* **Limit**: in the simulated flights the FPGA and the link to it are a model that counts the way AbstractX's link does. The link code itself and the FPGA design are tested together in `bridge_counts`, with bits turned over on the wires. Nothing here ran on a board.
+* **Limit**: leg times: INAV alone (this PC's clock in the simulator) and IMU sample to motor command at the E902 (worst of each second, the E902's clock). The legs IMU chip to E902, E902 to INAV, INAV to E902 and E902 to FPGA are measured by nothing yet. No limit is agreed; the checkout shows a proposal and judges none.
+* **Why**: owner, 2026-12-27: no packet lost on any link, counted at both ends and compared, and a fault put in on purpose has to show up. Until now only missing IMU packets were noticed, from their time stamps.
+* **Verified by**: `spec-change-review`; `unit_tests`, `board_hover`, `board_link_faults`, `bridge_counts`, `link_report`, `checkout_steps`, `checkout_plugin`
+* **Implementation Target**: `board/packet_layout.hpp`, `board/cubie_e902/motor_rc_bridge.hpp`, `board/cubie_e902/flight_e902.cpp`, `src/link_counts.hpp`, `src/abx_scheduler.cpp`, `src/profile.cpp`, `tools/link_report.py`, `checkout/checkout_steps.py`
 
 ## Before the first flight: settings the simulator has and the aircraft does not
 The flights pass with the left column. A new aircraft starts with the right one. **Only `failsafe_throttle` and a missing calibration are refused at arming ([SPEC-IR-22]).**

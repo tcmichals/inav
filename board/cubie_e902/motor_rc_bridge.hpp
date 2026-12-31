@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @impl [SPEC-IR-34] docs/SPECIFICATION.md
+// @impl [SPEC-IR-34] [SPEC-IR-39] docs/SPECIFICATION.md
 // The E902's part between INAV and the FPGA: motor packets become throttle registers, the FPGA's RC registers become RC packets.
 // No flight decisions. It never repeats a motor command: when INAV stops sending, the FPGA stops the motors after 20 ms.
 // Motors that were stopped because the FPGA was gone stay stopped until INAV has disarmed: the aircraft may lie on the ground by then.
@@ -25,7 +25,15 @@ struct BridgeCounters {
     uint32_t rc_sent{0}, rc_bad{0}, no_answer{0};    // rc_bad: the FPGA marks a channel; no_answer: a round without all answers
     uint32_t enabled{0};                             // times the motor outputs had to be switched on: 1, and once for each restart of the FPGA
     uint32_t worst_us{0};                            // IMU sample to motor command, since the last report
+    uint32_t last_number{0}, missing{0};             // INAV numbers its commands: numbers that never came ([SPEC-IR-39])
+    uint32_t renumbered{0}, not_motors{0};           // the numbers began again; not_motors is also in bad
 };
+
+// What AbstractX's link to the FPGA (hal::FpgaLink) counts, as the page for Linux ([SPEC-IR-39])
+template <class LinkCounters> pkt::Fpga fpga_counts(const LinkCounters& l) noexcept {
+    return {.sent = l.sent, .not_sent = l.not_sent, .no_room = 0, .bus_errors = l.bus_errors, .fpga_errors = l.fpga_errors, .received = l.received,
+            .bad_crc = l.bad_crc, .no_status = l.bad_status, .no_answer = 0};   // the two zeros: the bridge knows them
+}
 
 template <class Send, class ToLinux>
 class MotorRcBridge {
@@ -38,8 +46,13 @@ public:
         Tlp64 t{}, newest{};
         bool found = false;
         while (get(t)) {
-            if (!pkt::is(t, pkt::kMotors)) { ++count_.bad; continue; }
+            if (!pkt::is(t, pkt::kMotors)) { ++count_.bad; ++count_.not_motors; continue; }
             ++count_.commands;
+            if (const uint32_t n = pkt::motors_number(t); n != 0) {      // 0: an INAV that does not number them
+                if (n > count_.last_number && count_.last_number != 0) count_.missing += n - count_.last_number - 1;
+                else if (count_.last_number != 0) ++count_.renumbered;   // what was lost before the first one, nobody knows
+                count_.last_number = n;
+            }
             if (found) ++count_.replaced;
             newest = t;
             found = true;
@@ -86,6 +99,17 @@ public:
 
     const BridgeCounters& counters() const noexcept { return count_; }
     void reported() noexcept { count_.worst_us = 0; }
+
+    // The three pages of counts, to Linux ([SPEC-IR-39]). sent: what went to Linux so far, by kind. link: what the FPGA link counts
+    // itself; the full queue and the rounds without an answer are known here.
+    void send_counts(const pkt::ByKind& sent, pkt::Fpga link, uint64_t now_ns) noexcept {
+        to_linux_(pkt::make_counts(sent, now_ns));
+        to_linux_(pkt::make_counts(pkt::FromLinux{count_.commands, count_.last_number, count_.missing, count_.renumbered, count_.not_motors,
+                                                  count_.bad - count_.not_motors + count_.old, count_.worst_us}, now_ns));
+        link.no_room = count_.no_room;
+        link.no_answer = count_.no_answer;
+        to_linux_(pkt::make_counts(link, now_ns));
+    }
 
 private:
     void command(const Tlp64& t, uint64_t now_ns) noexcept {

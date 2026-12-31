@@ -139,6 +139,7 @@ void control_step_if_due() {
 void take(const pkt::Tlp64& t) {
     const uint8_t* p = t.wire.payload;
     if (t.wire.type != static_cast<uint8_t>(abstractx::TlpType::DmaStream)) { ++flight::g_count.unknown; return; }
+    flight::g_links.arrived(t);                                // before it is judged: refused is not lost ([SPEC-IR-39])
     switch (t.wire.tag) {
     case pkt::kImu: {
         const uint8_t *a = p + pkt::kImuAccAt, *w = p + pkt::kImuGyroAt;
@@ -192,6 +193,9 @@ void take(const pkt::Tlp64& t) {
         if (st.armed) { ++flight::g_count.held_disarms; port_disarm_no_imu(); }
         break;
     }
+    case pkt::kCounts:                                         // what the E902 counted, against INAV's own count
+        if (flight::g_links.page(t, flight::g_count.motors_given)) profile::link_report(flight::g_links.report()); else ++flight::g_count.unknown;
+        break;
     case pkt::kBattery:                                        // INAV's battery task reads it when it runs
         ++(port_battery(pkt::get<uint16_t>(t, 0), pkt::get<uint16_t>(t, 2)) ? flight::g_count.battery : flight::g_count.battery_bad);
         break;
@@ -286,7 +290,7 @@ extern "C" bool abx_no_realtime(void) { return flight::g_no_realtime; }
 extern "C" void abx_stop_motors(void) {
     if (!flight::g_motor_sink || !pthread_equal(pthread_self(), g_flight_thread)) return;
     const uint16_t stop[pkt::kMotorCount]{};
-    flight::g_motor_sink(pkt::make_motors(stop, false, g_sample_ns));
+    flight::g_motor_sink(pkt::make_motors(stop, false, g_sample_ns, ++flight::g_count.motors_given));
 }
 
 extern "C" void abx_motors(const uint16_t* dshot, bool armed) {
@@ -296,6 +300,6 @@ extern "C" void abx_motors(const uint16_t* dshot, bool armed) {
         flight::g_command_high = std::max<int>(flight::g_command_high, dshot[i]);
     }
     ++flight::g_count.motor_packets;
-    if (flight::g_motor_sink) flight::g_motor_sink(pkt::make_motors(dshot, armed, g_sample_ns));
+    if (flight::g_motor_sink) flight::g_motor_sink(pkt::make_motors(dshot, armed, g_sample_ns, ++flight::g_count.motors_given));
     if (g_imu_taken != 0) { profile::span(profile::kImuToMotor, g_imu_taken); g_imu_taken = 0; }
 }

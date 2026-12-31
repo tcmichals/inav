@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @impl [SPEC-IR-34] docs/SPECIFICATION.md
+// @impl [SPEC-IR-34] [SPEC-IR-39] docs/SPECIFICATION.md
 // The program of the XuanTie E902 (Cubie A7Z, A733), loaded by Linux with remoteproc: INAV's chip drivers and the FPGA link on AbstractX.
 // Sensors and RC go to INAV on Linux through shared memory, INAV's motor packets go to the FPGA. No flight code, no flight decisions.
 // Grown from the inav repository's src/target/cubie_e902/e902_main.cpp, which has the sensors only and was measured on the board.
@@ -49,7 +49,8 @@ struct Counters {
 gps::UbloxGps* g_gps = nullptr;
 hal::FlightShm g_shm;
 
-void send(const Tlp64& t) noexcept { g_shm.send(t); }
+pkt::ByKind g_sent{};                                           // to Linux, by kind ([SPEC-IR-39])
+void send(const Tlp64& t) noexcept { g_sent.count(t); g_shm.send(t); }
 
 void from_fpga(const Tlp64& t);
 hal::FpgaLink g_link{hal::FpgaLink::OnTlp::create<&from_fpga>()};
@@ -117,6 +118,8 @@ ax::coro::Task<void> report_task() {
         hal::Trace::printf("rc: %u sent, %u bad, %u no answer\n", b.rc_sent, b.rc_bad, b.no_answer);
         hal::Trace::printf("fpga %s: crc %u, errors %u, status %u, bus %u\n", g_link.alive() ? "on" : "NO ANSWER", l.bad_crc,
                            l.fpga_errors, l.bad_status, l.bus_errors);
+        // The same numbers for INAV, which compares them with its own and puts both into the recording
+        g_bridge.send_counts(g_sent, board::fpga_counts(l), ax::hal::get_timer_driver().get_time_us() * 1000u);
         g_bridge.reported();
         (void)co_await ax::hal::get_timer_driver().sleep_ms_async(1000u);
     }

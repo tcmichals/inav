@@ -124,7 +124,7 @@ void World::send_due_packets(uint64_t now) {
         else if (imu_delay_us != 0) { g_late = t; g_late_at = now + imu_delay_us; imu_delay_us = 0; }
         else send(t);
         if (packet_behind_imu) {
-            pkt::Tlp64 b = pkt::make(static_cast<pkt::Tag>(10));
+            pkt::Tlp64 b = pkt::make(static_cast<pkt::Tag>(10));           // 10 without a page name: unknown too
             if (packet_behind_imu == 2) b.wire.type = static_cast<uint8_t>(abstractx::TlpType::Completion);
             send(b);
         }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// @impl [SPEC-IR-05] [SPEC-IR-18] [SPEC-IR-23] docs/SPECIFICATION.md
+// @impl [SPEC-IR-05] [SPEC-IR-18] [SPEC-IR-23] [SPEC-IR-39] docs/SPECIFICATION.md
 #include "profile.hpp"
 #include "abx_scheduler.hpp"
 #include "board_link.hpp"
@@ -30,12 +30,15 @@ abstractx::events::TimelineEvent g_spans[16384];
 void abstractx::hal::platform_event_buffers(EventBuffers& out) noexcept { out = EventBuffers{nullptr, 0, g_spans, 16384}; }
 
 // The packet counters in the regular status report ([SPEC-IR-18]): events = packets taken, errors = packets lost or refused.
+// Lost compass, GPS and RC packets are known only with the E902's pages of counts ([SPEC-IR-39]); the link report says whether they came.
 void abstractx::hal::platform_runtime_stats(stats::PlatformStats& out) noexcept {
     const auto& c = flight::g_count;
     const auto link = board_link::counters();
     const uint32_t refused = c.imu_old + c.unknown + c.gps_false + c.battery_bad + link.lost;
-    const stats::DriverStats all[] = {{"IMU", 1, c.imu, 0, c.imu_missed}, {"COMPASS", 2, c.mag, 0, 0}, {"GPS", 3, c.gps, 0, 0},
-                                      {"RC", 4, c.rc, 0, 0}, {"MOTORS", 5, c.motor_packets, 0, link.motors_not_sent}, {"REFUSED", 6, refused, 0, refused}};
+    const auto& both = flight::g_links.report();
+    const stats::DriverStats all[] = {{"IMU", 1, c.imu, 0, c.imu_missed}, {"COMPASS", 2, c.mag, 0, both.lost.n[pkt::kKindMag]},
+                                      {"GPS", 3, c.gps, 0, both.lost.n[pkt::kKindGps]}, {"RC", 4, c.rc, 0, both.lost.n[pkt::kKindRc]},
+                                      {"MOTORS", 5, c.motor_packets, 0, link.motors_not_sent + both.e902.missing}, {"REFUSED", 6, refused, 0, refused}};
     static_assert(std::size(all) <= stats::kMaxDrivers);
     for (const auto& d : all) out.drivers[out.n_drivers++] = d;
 }
@@ -47,6 +50,15 @@ extern "C" void abx_blackbox(uint16_t log, uint32_t offset, const uint8_t* data,
     (void)abstractx::trace::g_tracer.emit_stream_packet(profile::kBlackboxStream, sizeof(head) + head.size, [&](uint8_t* to) {
         std::memcpy(to, &head, sizeof(head));
         std::memcpy(to + sizeof(head), data, head.size);
+    }, abstractx::hal::get_timer_driver().get_time_us());
+}
+
+void profile::link_report(const links::Report& r) {
+    if (!on()) return;
+    const uint32_t mark = links::Report::kMark;
+    (void)abstractx::trace::g_tracer.emit_stream_packet(kLinkStream, sizeof mark + sizeof r, [&](uint8_t* to) {
+        std::memcpy(to, &mark, sizeof mark);
+        std::memcpy(to + sizeof mark, &r, sizeof r);
     }, abstractx::hal::get_timer_driver().get_time_us());
 }
 

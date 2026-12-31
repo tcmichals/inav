@@ -30,11 +30,14 @@ E902: the small core of the A7Z that reads the sensors. SITL: INAV's name for it
 
 ## Build and test
 Needs CMake, GCC, Python 3 and Ruby (for INAV's settings; a Ruby in `.tools/` is found too). The first run downloads Catch2.
+The two tests with a screen need `xvfb-run` and Studio's GUI library; where Python has no `imgui_bundle`, they get it with `uv`, and without `uv` they are skipped.
 ```bash
 # INAV and Betaflight at their pinned commits come with `repo sync` of the flight workspace, into external/
 ABSTRACTX_PATH=<AbstractX checkout> ./build.sh
 ctest --test-dir build -j3 --output-on-failure
 sh test/run_scenario.sh build/inav/bin/SITL.elf hover 5800      # one simulated flight; more in the flight repo's docs/GUIDE.md
+python3 checkout/run_checkout.py                                # the guided checkout against the simulator; --step "E902 to INAV" runs one step alone
+python3 tools/link_report.py <recording>                        # both ends of every link, from a recording (INAV_TRACE=<file>)
 ```
 
 ## Watch it in Studio

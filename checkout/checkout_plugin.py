@@ -20,7 +20,7 @@ class CheckoutPlugin(AbstractXStudioPlugin):
         self.results, self.running, self.message, self.thread = {}, None, "", None
 
     def start(self):
-        self.program.kept = None                 # a new run flies again
+        self.program.forget()                    # a new run flies again
         self.results, self.message = {}, ""
         self.thread = threading.Thread(target=self.work, daemon=True)
         self.thread.start()
